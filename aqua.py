@@ -1004,9 +1004,51 @@ PAGE = r"""<!doctype html>
 
   .notice { background:#3b2f08; color:var(--warn); border:1px solid #6b5410; border-radius:12px; padding:10px 14px; max-width:640px; margin-bottom:12px; display:none; font-size:.92rem; }
   footer { color:var(--muted); font-size:.8rem; margin-top:16px; text-align:center; max-width:640px; }
+/* ---- sakura petals drifting behind the page ---- */
+.petals { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: -1; }
+.petal {
+  position: absolute; top: -12vh; border-radius: 70% 0 70% 0; opacity: .85;
+  background: radial-gradient(circle at 30% 30%, #ffe3ef, #ffb3cc 55%, #e0639a);
+  box-shadow: 0 0 6px rgba(255, 143, 177, .35);
+  animation: petal-fall linear infinite;
+}
+@keyframes petal-fall {
+  0%   { transform: translate3d(0, -5vh, 0) rotate(0deg); }
+  50%  { transform: translate3d(calc(var(--drift) * .5), 55vh, 0) rotate(360deg); }
+  100% { transform: translate3d(var(--drift), 112vh, 0) rotate(720deg); }
+}
+
+/* ---- intro screen shown when the page opens ---- */
+#intro {
+  position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center;
+  background: radial-gradient(circle at 50% 40%, #3d1f56, #140a1f 70%);
+  transition: opacity .8s ease;
+}
+#intro.hide { opacity: 0; pointer-events: none; }
+#intro .intro-title {
+  margin: 0; font-size: clamp(42px, 11vw, 88px); letter-spacing: .3em; font-weight: 300;
+  color: var(--text); text-shadow: 0 0 26px rgba(255, 143, 177, .75);
+}
+#intro .intro-sub { margin: 0 0 10px; color: var(--muted); font-size: 17px; }
+#intro .intro-btn {
+  padding: 14px 30px; border: 0; border-radius: 999px; cursor: pointer;
+  font-size: 18px; font-weight: 700; color: #1a0b26;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  box-shadow: 0 8px 24px rgba(255, 143, 177, .35);
+}
+#intro .intro-btn:hover { transform: translateY(-2px); }
 </style>
 </head>
 <body>
+
+<div class="petals" id="petals" aria-hidden="true"></div>
+
+<div id="intro">
+  <h2 class="intro-title">AQUA</h2>
+  <p class="intro-sub">Your tsundere voice assistant. She'll pretend she didn't want to help.</p>
+  <button class="intro-btn" id="enter" type="button">Wake her up</button>
+</div>
 
 <header>
   <h1>AQUA</h1>
@@ -1044,6 +1086,31 @@ PAGE = r"""<!doctype html>
   const FACES = __FACES_JSON__;
   const $ = (id) => document.getElementById(id);
   const orb = $("orb"), face = $("face"), statusEl = $("status"), chat = $("chat"), notice = $("notice");
+
+  // Falling sakura petals (none if the visitor asked for reduced motion)
+  const petalBox = $("petals");
+  const petalCount = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 28;
+  for (let i = 0; i < petalCount; i++) {
+    const p = document.createElement("div");
+    const s = 0.6 + Math.random() * 0.9;
+    p.className = "petal";
+    p.style.left = (Math.random() * 100) + "vw";
+    p.style.width = (12 * s) + "px";
+    p.style.height = (10 * s) + "px";
+    p.style.animationDuration = (9 + Math.random() * 10) + "s";
+    p.style.animationDelay = (-Math.random() * 18) + "s";
+    p.style.setProperty("--drift", (Math.random() * 160 - 80) + "px");
+    petalBox.appendChild(p);
+  }
+
+  // Intro screen: the button click also unlocks sound for Aqua's voice
+  const intro = $("intro");
+  $("enter").addEventListener("click", () => {
+    intro.classList.add("hide");
+    setTimeout(() => intro.remove(), 900);
+    try { speechSynthesis.getVoices(); } catch (e) {}
+    orb.focus({ preventScroll: true });
+  });
   const handsBtn = $("handsfree"), muteBtn = $("mute"), clearBtn = $("clear"), form = $("form"), input = $("text");
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
