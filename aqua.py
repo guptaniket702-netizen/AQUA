@@ -958,6 +958,11 @@ PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Aqua - Voice Assistant</title>
 <meta name="description" content="Aqua is a tsundere voice assistant you can talk to in your browser.">
+<meta name="theme-color" content="#140a1f">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <style>
   :root { --bg:#140a1f; --panel:#241536; --line:#3d2857; --text:#f7eefe; --muted:#b49fcc; --accent:#ff8fb1; --accent-2:#c084fc; --warn:#fbbf24; }
   * { box-sizing: border-box; }
@@ -1087,6 +1092,11 @@ PAGE = r"""<!doctype html>
   const FACES = __FACES_JSON__;
   const $ = (id) => document.getElementById(id);
   const orb = $("orb"), face = $("face"), statusEl = $("status"), chat = $("chat"), notice = $("notice");
+
+  // Install support: lets Chrome/Edge/Safari offer "Install Aqua"
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
 
   // Falling sakura petals (none if the visitor asked for reduced motion)
   const petalBox = $("petals");
@@ -1452,6 +1462,66 @@ PAGE = r"""<!doctype html>
 </body>
 </html>
 """
+
+
+# ---- makes Aqua installable as an app (Install / Add to Home Screen) ----
+def _icon_png(size):
+    """Draw a simple pink circle on dark purple as a PNG (no image library needed)."""
+    import struct, zlib
+    cx = cy = size / 2
+    r = size * 0.38
+    raw = bytearray()
+    for y in range(size):
+        raw.append(0)  # PNG row filter type
+        for x in range(size):
+            inside = ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2) ** 0.5 <= r
+            raw += bytes((255, 143, 177) if inside else (20, 10, 31))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+
+
+_ICON_CACHE = {}
+
+
+@app.route("/icon-<int:size>.png")
+def app_icon(size):
+    if size not in (192, 512):
+        return ("not found", 404)
+    if size not in _ICON_CACHE:
+        _ICON_CACHE[size] = _icon_png(size)
+    return Response(_ICON_CACHE[size], mimetype="image/png")
+
+
+@app.route("/manifest.webmanifest")
+def app_manifest():
+    data = {
+        "name": "Aqua Voice Assistant",
+        "short_name": "Aqua",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#140a1f",
+        "theme_color": "#140a1f",
+        "icons": [
+            {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+        ],
+    }
+    return Response(json.dumps(data), mimetype="application/manifest+json")
+
+
+@app.route("/sw.js")
+def app_service_worker():
+    # Minimal service worker: lets the browser offer "Install". It does not cache anything,
+    # so Aqua always loads the newest version.
+    js = ("self.addEventListener('install', () => self.skipWaiting());"
+          "self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));"
+          "self.addEventListener('fetch', () => {});")
+    return Response(js, mimetype="application/javascript")
 
 
 if __name__ == "__main__":
