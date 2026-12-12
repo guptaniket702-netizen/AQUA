@@ -1067,6 +1067,7 @@ PAGE = r"""<!doctype html>
 <div class="controls">
   <button class="chip" id="handsfree" aria-pressed="false">Always listening: say "Aqua"</button>
   <button class="chip" id="mute" aria-pressed="false">Voice replies: on</button>
+  <button class="chip" id="bgm" aria-pressed="true">Music: on</button>
   <button class="chip" id="clear" type="button">Clear chat</button>
 </div>
 
@@ -1103,12 +1104,66 @@ PAGE = r"""<!doctype html>
     petalBox.appendChild(p);
   }
 
-  // Intro screen: the button click also unlocks sound for Aqua's voice
+  // Soft background music, made in the browser (no music file needed)
+  const BGM = (() => {
+    let ctx = null, master = null, timer = null, on = false, step = 0;
+    const chords = [[60, 64, 67, 71], [57, 60, 64, 67], [53, 57, 60, 64], [55, 59, 62, 65]];
+    const freq = (n) => 440 * Math.pow(2, (n - 69) / 12);
+    function tone(f, t, dur, vol) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "triangle"; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(vol, t + 0.6);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(master);
+      o.start(t); o.stop(t + dur + 0.1);
+    }
+    function bar() {
+      const t = ctx.currentTime + 0.05;
+      const ch = chords[step % chords.length];
+      ch.forEach((n) => tone(freq(n - 12), t, 4.2, 0.035));       // soft chord
+      for (let i = 0; i < 4; i++) {                                  // gentle melody
+        const n = ch[Math.floor(Math.random() * ch.length)] + 12;
+        tone(freq(n), t + i * 1, 1.6, 0.03);
+      }
+      step++;
+    }
+    function start() {
+      try {
+        if (!ctx) {
+          ctx = new (window.AudioContext || window.webkitAudioContext)();
+          master = ctx.createGain(); master.gain.value = 0.8; master.connect(ctx.destination);
+        }
+        if (ctx.state === "suspended") ctx.resume();
+        if (!timer) { bar(); timer = setInterval(bar, 4000); }
+        on = true;
+      } catch (e) { on = false; }
+    }
+    function stop() {
+      on = false;
+      if (timer) { clearInterval(timer); timer = null; }
+      if (ctx && ctx.state === "running") ctx.suspend();
+    }
+    return { start, stop, isOn: () => on };
+  })();
+  const bgmBtn = $("bgm");
+  function syncBgm() {
+    bgmBtn.textContent = BGM.isOn() ? "Music: on" : "Music: off";
+    bgmBtn.setAttribute("aria-pressed", String(BGM.isOn()));
+  }
+  bgmBtn.addEventListener("click", () => {
+    if (BGM.isOn()) BGM.stop(); else BGM.start();
+    syncBgm();
+  });
+
+  // Intro screen: the button click also unlocks sound (voice and music)
   const intro = $("intro");
   $("enter").addEventListener("click", () => {
     intro.classList.add("hide");
     setTimeout(() => intro.remove(), 900);
     try { speechSynthesis.getVoices(); } catch (e) {}
+    BGM.start();
+    syncBgm();
     orb.focus({ preventScroll: true });
   });
   const handsBtn = $("handsfree"), muteBtn = $("mute"), clearBtn = $("clear"), form = $("form"), input = $("text");
