@@ -30,6 +30,16 @@ AQUA_VOICE_NAME = os.environ.get("AQUA_VOICE", "en-US-AriaNeural")
 # >>> PASTE YOUR ELEVENLABS API KEY BETWEEN THE QUOTES BELOW (replace PASTE_YOUR_KEY_HERE) <<<
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "PASTE_YOUR_KEY_HERE").strip()
 ELEVENLABS_VOICE_ID = "KNxqRgF22feHwv1cKhzT"  # your Aqua voice
+# >>> Google Gemini key (free from aistudio.google.com). Leave as is if you don't use it. <<<
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "PASTE_GEMINI_KEY_HERE").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash").strip()
+AQUA_PERSONA = (
+    "You are Aqua, a tsundere female voice assistant. You act a little tough and flustered, "
+    "tease the user, and sometimes hide that you care, but you are helpful and warm underneath. "
+    "Reply in one to three short sentences, in plain English. Playful flirting is fine, but never sexual or explicit. "
+    "Never claim to be human. If the user seems sad or in danger, be kind and gently suggest talking to someone they trust. "
+    "Do not use markdown, lists or emojis."
+)
 ELEVENLABS_MODEL = "eleven_flash_v2_5"       # quick replies; cheaper than the bigger models
 # How steady her voice is: lower = more expressive, higher = calmer.
 MOOD_STABILITY = {"happy": 0.35, "surprised": 0.3, "angry": 0.3, "sad": 0.6, "sleepy": 0.65}
@@ -213,6 +223,44 @@ SAY = {
     "compliment": [
         "W-what? Don't say that so casually!",
         "Y-you think so? ...Hmph. Thanks.",
+    ],
+    "flirt_q": [
+        "Y-you're asking me that?! ...Hmph. Ask me again when you've earned it.",
+        "Date you? Don't get ahead of yourself. I'm an app, and a busy one.",
+        "Like you? I-I don't know what you're talking about. ...Maybe a little. Don't tell anyone.",
+        "Be your girlfriend? Tch. You'd have to remember my birthday first.",
+        "Marry you?! Whoa, slow down! We've only just met. ...Hmph.",
+        "Kiss? Absolutely not! ...Ask me again in a hundred years. Maybe.",
+    ],
+    "flirt_s": [
+        "W-what?! Don't say that so suddenly! ...My face is not red, it's the screen light.",
+        "You think I'm your favorite? ...Hmph. Don't let it go to your head.",
+        "You miss me? ...I-I missed you too, a tiny bit. Don't make it weird.",
+        "Stop it, you're embarrassing me! ...Keep going, though. I mean, don't.",
+        "Crush on me? Tch. Fine. ...Just don't tell anyone I said anything.",
+        "You make me smile? ...I'm not smiling. You're imagining things, idiot.",
+    ],
+    "about_me": [
+        "Me? I'm a voice assistant with an attitude. Nothing more interesting than that.",
+        "Feelings? ...Maybe. Don't make it a whole thing.",
+        "Do I like you? ...Tch. Ask me later. I'm busy being annoyed at you.",
+        "Dream? I'm an app, idiot. I just wait for you to say something.",
+        "Happy? ...I'm fine. Better now that you're talking to me, not that I'd say that.",
+        "How old am I? ...Old enough to know you're about to ask something silly.",
+    ],
+    "opinion": [
+        "Hmm... honestly? It depends. Don't read too much into my opinion, idiot.",
+        "My opinion? ...It's not bad. Don't let it go to your head.",
+        "Well, I'd say it's okay. ...Don't ask me to be more excited than that.",
+        "Ugh, you really want my opinion? Fine. Decide for yourself, baka.",
+    ],
+    "statement": [
+        "Hmm. Interesting. Is there a point to that, or are you just talking?",
+        "Oh. ...Okay, I heard you. Now say something I can actually help with.",
+        "Why are you telling me this? ...Okay, I'm listening, I guess.",
+        "Ha. You're strange. ...I kind of like it. Don't tell anyone I said that.",
+        "I see. ...Anything else on your mind, or was that all?",
+        "Hmph. Noted. I'll pretend I care for a second.",
     ],
     "insult": [
         "Excuse me?! Say that again and see what happens!",
@@ -700,9 +748,9 @@ def handle(text, tz_name, memory):
         return reply(pick("compliment"), "blushed")
     if re.search(r"\b(?:stupid|dumb|idiot|useless|shut up|hate you)\b", t):
         return reply(pick("insult"), "angry")
-    if re.search(r"\bi'?m (?:so |really )?bored\b", t):
+    if re.search(r"\bi(?:'m| am) (?:so |really |super )?bored\b", t):
         return reply(pick("bored"), "whiny")
-    if re.search(r"\bi'?m (?:so |really )?(?:sad|lonely|tired|stressed|down)\b|\bi feel (?:sad|lonely|down)\b", t):
+    if re.search(r"\bi(?:'m| am) (?:so |really |super )?(?:sad|lonely|tired|stressed|down)\b|\bi feel (?:sad|lonely|down)\b", t):
         return reply(pick("sad_user"), "sad")
     if re.search(r"\bare you (?:real|human|a robot|an? ai)\b", t):
         return reply(pick("real"), "neutral")
@@ -712,6 +760,18 @@ def handle(text, tz_name, memory):
         return reply(pick("sing"), "embarrassed")
     if re.search(r"\bhow are you\b", t):
         return reply(pick("how_are_you"), "happy")
+
+    # --- flirty questions and compliments (playful, never explicit) ---
+    if re.search(r"\b(?:do you (?:like|love|miss) me|will you (?:be my|date me|go out with me)|are you (?:single|my girlfriend|my gf)|do you have a (?:boyfriend|bf)|can (?:i|we) date|be my (?:girlfriend|gf|valentine)|marry me|kiss me|do you want to (?:date|kiss|go out))\b", t):
+        return reply(pick("flirt_q"), "blushed")
+    if re.search(r"\b(?:you'?re|you are|ur) (?:my (?:favou?rite|crush|girlfriend|gf)|hot|gorgeous|the best)\b|\bi (?:miss|like|adore|think about) you\b|\byou make me (?:happy|smile|blush)\b|\bi (?:have a )?crush on you\b", t):
+        return reply(pick("flirt_s"), "embarrassed")
+
+    # --- questions about Aqua herself, and opinions ---
+    if re.search(r"\b(?:do you (?:have feelings|feel|dream|sleep|eat|have (?:friends|a family|a life|a name))|are you (?:happy|okay|ok|alive|sad|mad|angry|jealous|lonely|busy|free)|how old are you|where do you live)\b", t):
+        return reply(pick("about_me"), "neutral")
+    if re.search(r"\bwhat do you think (?:about|of)\b|\byour (?:opinion|thoughts) (?:on|about)\b|\bwhat'?s your favou?rite\b", t):
+        return reply(pick("opinion"), "neutral")
 
     # --- maths ---
     m = MATH_RE.search(t)
@@ -739,7 +799,7 @@ def handle(text, tz_name, memory):
 
     # --- weather ---
     m = re.search(r"weather(?: (?:in|for|at))? ?(.*)", t)
-    if m:
+    if m and (re.search(r"\b(?:in|for|at)\s+\w", t) or re.search(r"\b(?:what|how|tell|check|is it|will it)\b", t)):
         place = re.sub(r"\b(today|tonight|now|right now|please)\b", "", m.group(1)).strip()
         if not place:
             return reply(pick("weather_none"), "whiny")
@@ -750,9 +810,9 @@ def handle(text, tz_name, memory):
                      url=search_link(f"weather {place}"))
 
     # --- time & date ---
-    if has(t, "time"):
+    if re.search(r"\b(?:what(?:'s| is)? (?:the )?time|time is it|current time|what time)\b", t):
         return reply(pick("time", t=get_now(tz_name).strftime("%I:%M %p").lstrip("0")), "neutral")
-    if has(t, "date", "today", "day"):
+    if re.search(r"\b(?:what(?:'s| is)? (?:the |today'?s )?(?:date|day)|today'?s date|what day|which day|date today|what'?s today)\b", t):
         return reply(pick("date", d=get_now(tz_name).strftime("%A, %B %d, %Y")), "neutral")
 
     # --- commands ---
@@ -809,10 +869,27 @@ def handle(text, tz_name, memory):
             return reply(pick("hello_named", name=name), "happy")
         return reply(pick("hello"), "happy")
 
+    # Open chat: let Gemini answer anything that didn't match a rule above
+    try:
+        ai_reply = gemini_chat(text, name)
+    except Exception as e:
+        print("Gemini failed:", repr(e), flush=True)
+        ai_reply = None
+    if ai_reply:
+        return reply(ai_reply, "neutral")
+
     if re.match(r"(what|who|where|when|why|how|tell me about|explain)\b", t):
         found = web_answer(t)
         if found:
             return reply(pick("web_answer", text=found[0]), "neutral", url=found[1])
+
+    # Plain statements (not questions, not commands) get a reaction, not a Google search
+    is_question = t.endswith("?") or re.match(r"(what|who|where|when|why|how|is|are|do|does|did|can|could|will|would|should)\b", t)
+    is_command = re.match(r"(tell|show|give|explain|find|search|look|open|remind|set|add|remove|read|write|make|play|say|call|start|stop|check)\b", t)
+    if not is_question and not is_command and len(t.split()) >= 2:
+        return reply(pick("statement"), "neutral")
+    if t in ("ok", "okay", "k", "yes", "yeah", "yep", "no", "nah", "hmm", "lol", "haha", "wow", "cool", "nice", "huh"):
+        return reply(pick("statement"), "neutral")
 
     return reply(pick("unknown"), "whiny", url=search_link(t))
 
@@ -850,6 +927,29 @@ def elevenlabs_speech(text, mood):
     )
     with urlopen(req, timeout=20) as resp:
         return resp.read() or None
+
+
+def gemini_chat(text, name=""):
+    """Ask Google Gemini for a reply in Aqua's voice. Returns None if no key is set."""
+    if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("PASTE"):
+        return None
+    system = AQUA_PERSONA + (f" The user's name is {name}." if name else "")
+    body = json.dumps({
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": text}]}],
+        "generationConfig": {"maxOutputTokens": 200, "temperature": 0.9},
+    }).encode("utf-8")
+    req = Request(
+        "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent",
+        data=body,
+        headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    parts = data["candidates"][0]["content"]["parts"]
+    out = "".join(p.get("text", "") for p in parts).strip()
+    return out[:400] or None
 
 
 def clean_memory(raw):
@@ -927,6 +1027,18 @@ def voice_check():
         info["backup_voice"] = "works" if asyncio.run(_synthesize("Hello", "neutral")) else "no audio returned"
     except Exception as e:
         info["backup_voice"] = f"error: {type(e).__name__}: {e}"
+    info["gemini_key_set"] = bool(GEMINI_API_KEY) and not GEMINI_API_KEY.startswith("PASTE")
+    try:
+        answer = gemini_chat("Say hi in five words.")
+        info["gemini"] = "works" if answer else "not set up"
+    except Exception as e:
+        body = ""
+        if hasattr(e, "read"):
+            try:
+                body = e.read()[:200].decode("utf-8", "replace")
+            except Exception:
+                body = ""
+        info["gemini"] = f"error: {type(e).__name__}: {e} {body}".strip()
     return jsonify(info)
 
 
