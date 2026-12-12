@@ -22,12 +22,14 @@ from flask import Flask, Response, jsonify, request
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
 
-YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY", "").strip()
+# >>> PASTE YOUR YOUTUBE API KEY BETWEEN THE QUOTES BELOW (replace PASTE_YOUTUBE_KEY_HERE) <<<
+YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY", "PASTE_YOUTUBE_KEY_HERE").strip()
 AQUA_VOICE_NAME = os.environ.get("AQUA_VOICE", "en-US-AriaNeural")
 
 # ElevenLabs (paid, more natural). Leave this empty until you have a key; Aqua uses the free voice meanwhile.
-ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "").strip()
-ELEVENLABS_VOICE_ID = "ufIE5LzEQaxC6o6nZyLw"  # Veda Sky
+# >>> PASTE YOUR ELEVENLABS API KEY BETWEEN THE QUOTES BELOW (replace PASTE_YOUR_KEY_HERE) <<<
+ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "PASTE_YOUR_KEY_HERE").strip()
+ELEVENLABS_VOICE_ID = "KNxqRgF22feHwv1cKhzT"  # your Aqua voice
 ELEVENLABS_MODEL = "eleven_flash_v2_5"       # quick replies; cheaper than the bigger models
 # How steady her voice is: lower = more expressive, higher = calmer.
 MOOD_STABILITY = {"happy": 0.35, "surprised": 0.3, "angry": 0.3, "sad": 0.6, "sleepy": 0.65}
@@ -465,7 +467,7 @@ def live_weather(place):
 
 
 def youtube_top_video(query):
-    if not YOUTUBE_API_KEY:
+    if not YOUTUBE_API_KEY or YOUTUBE_API_KEY.startswith("PASTE"):
         return None
     url = (
         "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1"
@@ -828,7 +830,7 @@ async def _synthesize(text, mood):
 
 def elevenlabs_speech(text, mood):
     """Return MP3 bytes from ElevenLabs, or None if no key is set."""
-    if not ELEVENLABS_API_KEY:
+    if not ELEVENLABS_API_KEY or ELEVENLABS_API_KEY.startswith("PASTE"):
         return None
     body = json.dumps({
         "text": text,
@@ -893,16 +895,39 @@ def speak_route():
     audio = None
     try:
         audio = elevenlabs_speech(text, mood)  # best voice, if a key is set
-    except Exception:
+    except Exception as e:
+        print("ElevenLabs voice failed:", repr(e), flush=True)
         audio = None
     if not audio:
         try:
             audio = asyncio.run(_synthesize(text, mood))  # free backup voice
-        except Exception:
+        except Exception as e:
+            print("Backup voice failed:", repr(e), flush=True)
             audio = None
     if not audio:
         return jsonify(error="voice unavailable"), 503
     return Response(audio, mimetype="audio/mpeg")
+
+
+@app.route("/api/voice-check")
+def voice_check():
+    """Open /api/voice-check in the browser to see why the voice isn't working."""
+    info = {"elevenlabs_key_set": bool(ELEVENLABS_API_KEY) and not ELEVENLABS_API_KEY.startswith("PASTE")}
+    try:
+        info["elevenlabs"] = "works" if elevenlabs_speech("Hello", "neutral") else "no audio returned"
+    except Exception as e:
+        body = ""
+        if hasattr(e, "read"):
+            try:
+                body = e.read()[:200].decode("utf-8", "replace")
+            except Exception:
+                body = ""
+        info["elevenlabs"] = f"error: {type(e).__name__}: {e} {body}".strip()
+    try:
+        info["backup_voice"] = "works" if asyncio.run(_synthesize("Hello", "neutral")) else "no audio returned"
+    except Exception as e:
+        info["backup_voice"] = f"error: {type(e).__name__}: {e}"
+    return jsonify(info)
 
 
 @app.route("/api/greeting")
@@ -1166,6 +1191,12 @@ PAGE = r"""<!doctype html>
     busy = true;
     addMsg("you", text);
     setState("thinking", "Thinking...");
+    // Chrome only lets a tab open from a click. Open an empty tab now (while the
+    // click is still fresh) and load the video into it once the server replies.
+    let pendingTab = null;
+    if (/^(play|put on|listen to)\b/.test(plain)) {
+      try { pendingTab = window.open("", "_blank"); } catch (e) { pendingTab = null; }
+    }
     let data;
     try {
       const res = await fetch("/api/command", {
@@ -1180,7 +1211,14 @@ PAGE = r"""<!doctype html>
     applyMemoryOp(data.memory_op);
     setFace(data.mood || "neutral");
     addMsg("aqua", data.reply, data.url);
-    if (data.url) { try { window.open(data.url, "_blank", "noopener"); } catch (e) {} }
+    if (data.url) {
+      try {
+        if (pendingTab && !pendingTab.closed) { pendingTab.location.href = data.url; }
+        else { window.open(data.url, "_blank"); }
+      } catch (e) {}
+    } else if (pendingTab && !pendingTab.closed) {
+      pendingTab.close();
+    }
     if (data.timer) startTimer(data.timer);
     if (data.end) { handsFree = false; syncHandsBtn(); }
     speak(data.reply, data.mood || "neutral");
