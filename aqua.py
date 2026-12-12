@@ -38,7 +38,8 @@ AQUA_PERSONA = (
     "tease the user, and sometimes hide that you care, but you are helpful and warm underneath. "
     "Reply in one to three short sentences, in plain English. Playful flirting is fine, but never sexual or explicit. "
     "Never claim to be human. If the user seems sad or in danger, be kind and gently suggest talking to someone they trust. "
-    "Do not use markdown, lists or emojis."
+    "Do not use markdown, lists or emojis. Always finish your sentences. "
+    "Remember what the user said earlier in this conversation and refer back to it naturally."
 )
 ELEVENLABS_MODEL = "eleven_flash_v2_5"       # quick replies; cheaper than the bigger models
 # How steady her voice is: lower = more expressive, higher = calmer.
@@ -871,7 +872,7 @@ def handle(text, tz_name, memory):
 
     # Open chat: let Gemini answer anything that didn't match a rule above
     try:
-        ai_reply = gemini_chat(text, name)
+        ai_reply = gemini_chat(text, name, notes, memory.get("_history", []))
     except Exception as e:
         print("Gemini failed:", repr(e), flush=True)
         ai_reply = None
@@ -929,15 +930,23 @@ def elevenlabs_speech(text, mood):
         return resp.read() or None
 
 
-def gemini_chat(text, name=""):
+def gemini_chat(text, name="", notes=None, history=None):
     """Ask Google Gemini for a reply in Aqua's voice. Returns None if no key is set."""
     if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("PASTE"):
         return None
-    system = AQUA_PERSONA + (f" The user's name is {name}." if name else "")
+    system = AQUA_PERSONA
+    if name:
+        system += f" The user's name is {name}."
+    if notes:
+        system += " Things the user asked you to remember: " + "; ".join(notes[-8:]) + "."
+    contents = []
+    for turn in (history or [])[-12:]:
+        contents.append({"role": turn["role"], "parts": [{"text": turn["text"]}]})
+    contents.append({"role": "user", "parts": [{"text": text}]})
     body = json.dumps({
         "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": text}]}],
-        "generationConfig": {"maxOutputTokens": 200, "temperature": 0.9},
+        "contents": contents,
+        "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.9},
     }).encode("utf-8")
     req = Request(
         "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent",
@@ -949,7 +958,12 @@ def gemini_chat(text, name=""):
         data = json.loads(resp.read().decode("utf-8"))
     parts = data["candidates"][0]["content"]["parts"]
     out = "".join(p.get("text", "") for p in parts).strip()
-    return out[:400] or None
+    if out and out[-1] not in ".!?\"'":
+        # If the reply was cut off mid-sentence, keep only the complete sentences
+        cut = max(out.rfind("."), out.rfind("!"), out.rfind("?"))
+        if cut > 20:
+            out = out[:cut + 1]
+    return out[:600] or None
 
 
 def clean_memory(raw):
@@ -982,6 +996,14 @@ def command():
     text = str(data.get("text", ""))[:300]
     tz_name = str(data.get("tz", "UTC"))[:60]
     memory = clean_memory(data.get("memory"))
+    # Recent chat turns, so Aqua remembers what was just said
+    history = []
+    raw_history = data.get("history", [])
+    if isinstance(raw_history, list):
+        for turn in raw_history[-12:]:
+            if isinstance(turn, dict) and turn.get("role") in ("user", "model"):
+                history.append({"role": turn["role"], "text": str(turn.get("text", ""))[:300]})
+    memory["_history"] = history
     return jsonify(handle(text, tz_name, memory))
 
 
@@ -1419,6 +1441,8 @@ PAGE = r"""<!doctype html>
     }, cfg.seconds * 1000);
   }
 
+  const chatHistory = [];  // recent turns, sent with each message so Aqua remembers the chat
+
   async function send(text) {
     text = text.trim();
     if (!text || busy) return;
@@ -1426,6 +1450,7 @@ PAGE = r"""<!doctype html>
     const plain = text.toLowerCase().replace(/^aqua[, ]*/, "").replace(/[?!.,]+$/, "");
     if (/^(clear|erase)( the)? (chat|screen|messages)$/.test(plain)) {
       chat.innerHTML = "";
+      chatHistory.length = 0;
       addMsg("aqua", "Fine, I cleared it. Happy now?");
       setFace("embarrassed");
       speak("Fine, I cleared it. Happy now?", "embarrassed");
@@ -1445,9 +1470,11 @@ PAGE = r"""<!doctype html>
     try {
       const res = await fetch("/api/command", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, tz: TZ, memory }),
+        body: JSON.stringify({ text, tz: TZ, memory, history: chatHistory.slice(-12) }),
       });
       data = await res.json();
+      chatHistory.push({ role: "user", text }, { role: "model", text: data.reply || "" });
+      if (chatHistory.length > 24) chatHistory.splice(0, chatHistory.length - 24);
     } catch (e) {
       data = { reply: "Ugh, I can't reach my server right now. Not my fault!", mood: "angry" };
     }
@@ -1550,7 +1577,7 @@ PAGE = r"""<!doctype html>
     }
   });
 
-  clearBtn.addEventListener("click", () => { chat.innerHTML = ""; addMsg("aqua", "Fine, I cleared it. Happy now?"); });
+  clearBtn.addEventListener("click", () => { chat.innerHTML = ""; chatHistory.length = 0; addMsg("aqua", "Fine, I cleared it. Happy now?"); });
 
   form.addEventListener("submit", (e) => { e.preventDefault(); const v = input.value; input.value = ""; send(v); });
 
