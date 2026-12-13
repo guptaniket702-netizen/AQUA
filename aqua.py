@@ -1755,13 +1755,15 @@ PAGE = r"""<!doctype html>
   $("studyMake").addEventListener("click", async () => {
     const source = studySrc.value.trim();
     if (source.length < 10) { sayStudy("Give me a bit more to work with, at least a sentence."); return; }
-    sayStudy("Give me a moment. I'm making your study set...");
+    sayStudy("Give me a moment. A full set can take up to a minute, so sit back and breathe...");
     try {
       const res = await fetch("/api/study", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ source, count: Number($("studyCount").value), level: $("studyLevel").value }),
       });
-      const d = await res.json();
+      let d = {};
+      try { d = await res.json(); }
+      catch (err) { d = { error: "The server took too long to answer. Try 5 questions on Gentle, or use shorter notes." }; }
       if (!res.ok) { sayStudy(d.error || "Something went wrong. Try again."); return; }
       const title = source.slice(0, 36) + (source.length > 36 ? "..." : "");
       renderSet({ title, cards: d.cards || [], quiz: d.quiz || [] });
@@ -2127,7 +2129,7 @@ def gemini_study(source, count, level="normal"):
         headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
         method="POST",
     )
-    with urlopen(req, timeout=40) as resp:
+    with urlopen(req, timeout=90) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     raw = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
     study = json.loads(raw)
