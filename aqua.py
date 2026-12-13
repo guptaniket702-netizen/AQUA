@@ -1320,7 +1320,7 @@ PAGE = r"""<!doctype html>
   <button class="send" type="submit">Send</button>
 </form>
 
-<footer>Aqua remembers things on this browser only. Say "forget everything" to erase them. Voice works best in Chrome, Edge or Safari.</footer>
+<footer>Aqua remembers things on this browser only. Say "forget everything" to erase them. Voice works best in Chrome, Edge or Safari. <a href="/support" style="color:inherit">Support Aqua</a></footer>
 
 <script>
 (() => {
@@ -2174,10 +2174,47 @@ def study_route():
         result = gemini_study(source, count, level)
     except Exception as e:
         print("Study failed:", repr(e), flush=True)
+        if getattr(e, "code", None) == 429:
+            return jsonify(error="Google's free limit is used up for now. Wait a few minutes and try again, or try again tomorrow."), 429
         result = None
     if not result:
         return jsonify(error="I couldn't make the study set right now. Try again in a bit, or use shorter notes."), 503
     return jsonify(result)
+
+
+# ---- Support page: free for now, with an optional donation button ----
+SUPPORT_LINK = os.environ.get("SUPPORT_LINK", "").strip()
+SUPPORT_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support Aqua</title>
+<style>
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: radial-gradient(circle at 50% 30%, #3d1f56, #140a1f 70%); color: #f7eefe; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+.card { max-width: 520px; background: #241536; border: 1px solid #3d2857; border-radius: 18px; padding: 28px; text-align: center; box-shadow: 0 10px 40px rgba(0, 0, 0, .3); }
+h1 { margin: 0 0 10px; font-weight: 300; letter-spacing: .2em; font-size: 28px; }
+p { color: #d8c8ea; line-height: 1.6; }
+.muted { color: #b49fcc; font-size: 15px; }
+.btn { display: inline-block; margin: 14px 0; padding: 14px 26px; border-radius: 999px; background: linear-gradient(90deg, #ff8fb1, #c084fc); color: #1a0b26; font-weight: 700; text-decoration: none; }
+.fine { color: #d8c8ea; font-size: 15px; }
+.back { display: inline-block; margin-top: 16px; color: #ff8fb1; }
+</style></head>
+<body><main class="card">
+<h1>SUPPORT AQUA</h1>
+<p>Aqua is free, and she'll stay free for now.</p>
+<p class="muted">Her AI and voice services cost a little to run, and their free limits run out quickly. If she's helped you and you'd like to chip in, you're welcome to.</p>
+__BUTTON__
+<p class="fine"><b>Nothing is for sale yet, and nobody will be charged.</b> Later we might offer extras like more AI chats or longer voice replies. If that happens, you'll hear it here first.</p>
+<a class="back" href="/">Back to Aqua</a>
+</main></body></html>"""
+
+
+@app.route("/support")
+def support_page():
+    from html import escape
+    if SUPPORT_LINK.startswith("https://"):
+        button = '<a class="btn" href="' + escape(SUPPORT_LINK) + '" target="_blank" rel="noopener">Support Aqua</a>'
+    else:
+        button = '<p class="muted">The donation link is coming soon. Thank you for wanting to help!</p>'
+    return Response(SUPPORT_PAGE.replace("__BUTTON__", button), mimetype="text/html")
 
 
 # ---- makes Aqua installable as an app (Install / Add to Home Screen) ----
