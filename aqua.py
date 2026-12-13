@@ -1201,6 +1201,23 @@ PAGE = r"""<!doctype html>
 .study-opt:disabled { cursor: default; }
 .study-good { border-color: #6ee7b7 !important; }
 .study-bad { border-color: #f87171 !important; }
+/* ---- Aqua's mood journal (calm background) ---- */
+.journal { max-width: 720px; width: calc(100% - 32px); margin: 12px auto; padding: 18px; box-sizing: border-box; border-radius: 18px; border: 1px solid var(--line); box-shadow: 0 10px 40px rgba(0, 0, 0, .25); background: linear-gradient(-45deg, #1d1433, #263a4a, #2a1744, #173040); background-size: 400% 400%; animation: calm-shift 28s ease infinite; }
+.journal[hidden] { display: none; }
+@keyframes calm-shift { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
+.journal textarea { width: 100%; box-sizing: border-box; background: rgba(0, 0, 0, .25); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: inherit; }
+.jmood[aria-pressed="true"] { background: linear-gradient(90deg, var(--accent), var(--accent-2)); color: #1a0b26; }
+.journal-reply { color: var(--accent); min-height: 24px; font-size: 16px; margin: 8px 0 0; }
+.j-bars { display: flex; align-items: flex-end; gap: 6px; height: 110px; margin: 8px 0 4px; }
+.j-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.j-bar { width: 100%; min-height: 4px; border-radius: 8px 8px 4px 4px; background: linear-gradient(180deg, #ffb3cc, #c084fc); transition: height .6s ease; }
+.j-bar.j-empty { background: rgba(255, 255, 255, .12); }
+.j-day { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.j-entry { border-top: 1px solid var(--line); padding: 10px 0; }
+.j-meta { color: var(--muted); font-size: 13px; margin: 0 0 4px; }
+.j-note { color: var(--text); margin: 0 0 4px; white-space: pre-wrap; }
+.j-aqua { color: var(--accent); font-size: 14px; margin: 0 0 6px; }
+@media (prefers-reduced-motion: reduce) { .journal { animation: none; } }
 </style>
 </head>
 <body>
@@ -1232,6 +1249,7 @@ PAGE = r"""<!doctype html>
   <button class="chip" id="mute" aria-pressed="false">Voice replies: on</button>
   <button class="chip" id="bgm" aria-pressed="true">Music: on</button>
   <button class="chip" id="studyToggle" aria-pressed="false">Study mode</button>
+  <button class="chip" id="journalToggle" aria-pressed="false">Mood journal</button>
   <button class="chip" id="clear" type="button">Clear chat</button>
 </div>
 
@@ -1309,6 +1327,39 @@ PAGE = r"""<!doctype html>
   </div>
 
   <div id="studyOut"></div>
+</section>
+
+<section class="journal" id="journal" hidden aria-label="Aqua's mood journal">
+  <h3 class="study-title">Aqua's mood journal</h3>
+  <p class="study-note" id="journalQ">How was your day?</p>
+
+  <div class="study-panel">
+    <p class="study-label">How did today feel?</p>
+    <div class="study-row">
+      <button class="chip jmood" data-score="5" aria-pressed="false" type="button">Great</button>
+      <button class="chip jmood" data-score="4" aria-pressed="false" type="button">Good</button>
+      <button class="chip jmood" data-score="3" aria-pressed="false" type="button">Okay</button>
+      <button class="chip jmood" data-score="2" aria-pressed="false" type="button">Meh</button>
+      <button class="chip jmood" data-score="1" aria-pressed="false" type="button">Rough</button>
+    </div>
+    <textarea id="journalNote" rows="4" maxlength="500" placeholder="Write as much or as little as you like. Only this browser can see it."></textarea>
+    <div class="study-row">
+      <button class="chip" id="journalSave" type="button">Save to my journal</button>
+      <button class="chip" id="journalSound" type="button" aria-pressed="true">Sound: on</button>
+    </div>
+    <p class="journal-reply" id="journalReply" aria-live="polite"></p>
+  </div>
+
+  <div class="study-panel">
+    <p class="study-label">Last 14 days</p>
+    <div class="j-bars" id="journalBars"></div>
+    <p class="study-note" id="journalStats"></p>
+  </div>
+
+  <div class="study-panel">
+    <p class="study-label">Your entries</p>
+    <div id="journalList"></div>
+  </div>
 </section>
 
 <section class="chat" id="chat" aria-label="Conversation">
@@ -1740,7 +1791,7 @@ PAGE = r"""<!doctype html>
     studyEl.hidden = !opening;
     $("studyToggle").setAttribute("aria-pressed", String(opening));
     if (opening) { $("studyGreet").textContent = pick(TIPS); studySrc.focus(); }
-    else { stopAmbient(); $("ambient").value = "off"; }
+    else if (journalEl.hidden) { stopAmbient(); $("ambient").value = "off"; }
   });
 
   document.querySelectorAll(".mood").forEach((btn) => {
@@ -1796,6 +1847,161 @@ PAGE = r"""<!doctype html>
   renderStats();
   renderLibrary();
   pomoDraw();
+
+  // ---- Aqua's mood journal: calm entries, a 14-day chart and gentle replies ----
+  const journalEl = $("journal");
+  const JOURNAL_KEY = "aqua_journal";
+  const JOURNAL_QUESTIONS = [
+    "How was your day?",
+    "What's one small thing that made you smile today?",
+    "Is anything weighing on you right now?",
+    "What are you looking forward to?",
+  ];
+  const SCORE_NAMES = { 5: "Great", 4: "Good", 3: "Okay", 2: "Meh", 1: "Rough" };
+  const JOURNAL_REPLIES = {
+    5: [
+      "Yes! Hold onto that feeling. Don't let it go to your head, though.",
+      "That's wonderful. Days like this are worth remembering.",
+    ],
+    4: [
+      "Nice. Quietly good days count too.",
+      "Good to hear. Keep doing whatever is working for you.",
+    ],
+    3: [
+      "Okay is still a day you got through. That's something.",
+      "Not every day has to be big. Rest up tonight.",
+    ],
+    2: [
+      "Some days are just gray. Be kind to yourself today.",
+      "That sounds draining. Maybe do one small kind thing for yourself tonight.",
+    ],
+    1: [
+      "That sounds really hard, and I'm glad you wrote it down. Be gentle with yourself. If it feels heavy, please talk to someone you trust.",
+    ],
+  };
+  let journalScore = 0, journalSoundOn = false;
+
+  function loadJournal() { const j = loadJSON(JOURNAL_KEY, []); return Array.isArray(j) ? j : []; }
+  function saveJournal(list) { saveJSON(JOURNAL_KEY, list.slice(-300)); }
+
+  function renderBars() {
+    const box = $("journalBars");
+    box.innerHTML = "";
+    const byDay = {};
+    loadJournal().forEach((e) => { (byDay[e.date] = byDay[e.date] || []).push(e.score); });
+    const today = new Date();
+    for (let k = 13; k >= 0; k--) {
+      const d = new Date(today);
+      d.setDate(today.getDate() - k);
+      const key = dayKey(d);
+      const scores = byDay[key] || [];
+      const avg = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
+      const bar = mk("div", "j-bar");
+      bar.style.height = avg ? Math.round((avg / 5) * 100) + "%" : "4%";
+      if (!avg) bar.classList.add("j-empty");
+      bar.title = `${key}: ${avg ? avg.toFixed(1) + " out of 5" : "no entry"}`;
+      const col = mk("div", "j-col");
+      col.append(bar, mk("span", "j-day", String(d.getDate())));
+      box.append(col);
+    }
+  }
+
+  function renderJournalStats() {
+    const list = loadJournal();
+    const days = new Set(list.map((e) => e.date));
+    const d = new Date();
+    if (!days.has(dayKey(d))) d.setDate(d.getDate() - 1);
+    let streak = 0;
+    while (days.has(dayKey(d))) { streak++; d.setDate(d.getDate() - 1); }
+    $("journalStats").textContent = `${list.length} entries · ${streak}-day journaling streak`;
+  }
+
+  function renderJournalList() {
+    const box = $("journalList");
+    box.innerHTML = "";
+    const recent = loadJournal().slice().reverse().slice(0, 10);
+    if (!recent.length) { box.append(mk("p", "study-note", "Your entries will show up here.")); return; }
+    recent.forEach((e) => {
+      const item = mk("div", "j-entry");
+      item.append(mk("p", "j-meta", `${e.date} ${e.time} · ${SCORE_NAMES[e.score] || ""}`));
+      if (e.note) item.append(mk("p", "j-note", e.note));
+      if (e.reply) item.append(mk("p", "j-aqua", "Aqua: " + e.reply));
+      const forget = mk("button", "chip", "Forget this");
+      forget.type = "button";
+      forget.addEventListener("click", () => {
+        const all = loadJournal();
+        const idx = all.findIndex((x) => x.id === e.id);
+        if (idx >= 0) all.splice(idx, 1);
+        saveJournal(all);
+        renderJournal();
+      });
+      item.append(forget);
+      box.append(item);
+    });
+  }
+
+  function renderJournal() { renderBars(); renderJournalStats(); renderJournalList(); }
+
+  document.querySelectorAll(".jmood").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      journalScore = Number(btn.dataset.score);
+      document.querySelectorAll(".jmood").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+    });
+  });
+
+  $("journalSave").addEventListener("click", () => {
+    if (!journalScore) { $("journalReply").textContent = "Pick how today felt first, then I'll listen."; return; }
+    const note = $("journalNote").value.trim().slice(0, 500);
+    const reply = pick(JOURNAL_REPLIES[journalScore]);
+    const now = new Date();
+    const list = loadJournal();
+    list.push({
+      id: Date.now(),
+      date: dayKey(now),
+      time: now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+      score: journalScore,
+      note,
+      reply,
+    });
+    saveJournal(list);
+    $("journalReply").textContent = "Aqua: " + reply;
+    speak(reply, journalScore >= 4 ? "happy" : journalScore <= 2 ? "sad" : "neutral");
+    $("journalNote").value = "";
+    journalScore = 0;
+    document.querySelectorAll(".jmood").forEach((b) => b.setAttribute("aria-pressed", "false"));
+    renderJournal();
+  });
+
+  function syncJournalSound() {
+    $("journalSound").textContent = journalSoundOn ? "Sound: on" : "Sound: off";
+    $("journalSound").setAttribute("aria-pressed", String(journalSoundOn));
+  }
+  function setJournalSound(on) {
+    journalSoundOn = on;
+    if (on) { setAmbient("wave"); $("ambient").value = "wave"; }
+    else { stopAmbient(); $("ambient").value = "off"; }
+    syncJournalSound();
+  }
+  $("journalSound").addEventListener("click", () => setJournalSound(!journalSoundOn));
+
+  $("journalToggle").addEventListener("click", () => {
+    const opening = journalEl.hidden;
+    journalEl.hidden = !opening;
+    $("journalToggle").setAttribute("aria-pressed", String(opening));
+    if (opening) {
+      $("journalQ").textContent = pick(JOURNAL_QUESTIONS);
+      renderJournal();
+      setJournalSound(true);
+      journalEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else {
+      journalSoundOn = false;
+      syncJournalSound();
+      if (studyEl.hidden) { stopAmbient(); $("ambient").value = "off"; }
+    }
+  });
+
+  renderJournal();
+  syncJournalSound();
 
   // Intro screen: the button click also unlocks sound (voice and music)
   const intro = $("intro");
