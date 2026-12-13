@@ -1372,7 +1372,7 @@ PAGE = r"""<!doctype html>
   <button class="send" type="submit">Send</button>
 </form>
 
-<footer>Aqua remembers things on this browser only. Say "forget everything" to erase them. Voice works best in Chrome, Edge or Safari. <a href="/support" style="color:inherit">Support Aqua</a></footer>
+<footer>Aqua remembers things on this browser only. Say "forget everything" to erase them. Voice works best in Chrome, Edge or Safari. <a href="/support" style="color:inherit">Support Aqua</a> · <a href="/game" style="color:inherit">Play Sakura Catch</a></footer>
 
 <script>
 (() => {
@@ -2496,6 +2496,368 @@ __BUTTON__
 <p class="fine"><b>Nothing is for sale yet, and nobody will be charged.</b> Later we might offer extras like more AI chats or longer voice replies. If that happens, you'll hear it here first.</p>
 <a class="back" href="/">Back to Aqua</a>
 </main></body></html>"""
+
+
+# ---- Sakura Catch: a small game page (no AI, no keys needed) ----
+GAME_PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#140a1f">
+<title>Sakura Catch</title>
+<style>
+:root { --text: #f7eefe; --muted: #b49fcc; --accent: #ff8fb1; --accent2: #c084fc; }
+html, body { margin: 0; height: 100%; background: radial-gradient(circle at 50% 20%, #2a1744, #140a1f 70%); color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; overflow: hidden; }
+#wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 10px; box-sizing: border-box; gap: 8px; }
+#hud { width: min(96vw, 480px); display: flex; justify-content: space-between; align-items: center; font-size: 16px; }
+#hud b { color: var(--accent); }
+canvas { width: min(96vw, 480px); height: auto; aspect-ratio: 480 / 640; border-radius: 16px; box-shadow: 0 10px 40px rgba(0, 0, 0, .35); touch-action: none; display: block; }
+#say { min-height: 24px; color: var(--accent); font-size: 16px; text-align: center; max-width: min(96vw, 480px); }
+.row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+button, .btn { background: linear-gradient(90deg, var(--accent), var(--accent2)); color: #1a0b26; border: 0; border-radius: 999px; padding: 10px 18px; font-weight: 700; cursor: pointer; font-size: 15px; text-decoration: none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <span>Score <b id="score">0</b></span>
+    <span id="lives" aria-label="Lives">♥♥♥</span>
+    <span>Best <b id="best">0</b></span>
+  </div>
+  <canvas id="c" width="480" height="640" aria-label="Sakura Catch game"></canvas>
+  <div id="say">Catch the petals, avoid the storm clouds. Try not to mess this up.</div>
+  <div class="row">
+    <button id="startBtn" type="button">Start</button>
+    <button id="muteBtn" type="button">Sound: on</button>
+    <a class="btn" href="/">Back to Aqua</a>
+  </div>
+</div>
+<script>
+(() => {
+  const W = 480, H = 640;
+  const BEST_KEY = "sakura_catch_best";
+  const cv = document.getElementById("c");
+  const ctx = cv.getContext("2d");
+  const scoreEl = document.getElementById("score");
+  const bestEl = document.getElementById("best");
+  const livesEl = document.getElementById("lives");
+  const sayEl = document.getElementById("say");
+  const startBtn = document.getElementById("startBtn");
+  const muteBtn = document.getElementById("muteBtn");
+
+  const LINES = {
+    start: ["Alright, let's see what you've got.", "Fine. Show me how good you are."],
+    catch: ["Hmph. Not bad. Don't get cocky.", "Okay, that's a nice streak. I-I'm not cheering.", "You're getting the hang of it, baka."],
+    gold: ["GOLD! Okay, that's actually impressive.", "A golden petal! Don't tell anyone I'm excited."],
+    hit: ["Ouch! Watch where you're going!", "Storm cloud! Hmph, you're still alive, so keep going."],
+    level: ["Level up! Things are getting faster, so pay attention!", "Faster now. Don't blink, idiot."],
+    over: ["Game over... Don't look at me like that. Want to try again?", "You did okay. Maybe. Don't make me say it twice."],
+  };
+  const pickLine = (k) => { const a = LINES[k]; return a[Math.floor(Math.random() * a.length)]; };
+
+  let state = "menu";
+  const player = { x: W / 2, y: H - 60, w: 92, h: 44 };
+  let items = [], particles = [];
+  let score = 0, lives = 3, level = 1, spawnTimer = 0, t = 0, shake = 0;
+  let bestScore = loadBest();
+  const keys = { left: false, right: false };
+  let pointerX = null;
+  let muted = false, audio = null;
+
+  function loadBest() { try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; } }
+  function saveBest(v) { try { localStorage.setItem(BEST_KEY, String(v)); } catch (e) {} }
+
+  function beep(freq, dur, type, vol) {
+    if (muted) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === "suspended") audio.resume();
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = type || "sine";
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(vol || 0.06, audio.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + dur);
+      o.connect(g).connect(audio.destination);
+      o.start();
+      o.stop(audio.currentTime + dur);
+    } catch (e) {}
+  }
+
+  function say(text) { sayEl.textContent = text; }
+
+  function updateHud() {
+    scoreEl.textContent = String(score);
+    bestEl.textContent = String(Math.max(bestScore, score));
+    livesEl.textContent = "♥".repeat(Math.max(0, lives)) + "♡".repeat(Math.max(0, 3 - lives));
+  }
+
+  function burst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      particles.push({ x: x, y: y, vx: (Math.random() - 0.5) * 4, vy: (Math.random() - 1.5) * 3, life: 30 + Math.random() * 20, max: 50, size: 2 + Math.random() * 3, color: color });
+    }
+  }
+
+  function spawn() {
+    const r = Math.random();
+    const type = r < 0.12 ? "gold" : r < 0.34 ? "cloud" : "petal";
+    items.push({
+      type: type,
+      x: 24 + Math.random() * (W - 48),
+      y: -30,
+      r: type === "cloud" ? 24 : type === "gold" ? 13 : 12,
+      vy: (1.2 + level * 0.35) * (0.8 + Math.random() * 0.5) * (type === "cloud" ? 0.85 : 1),
+      sway: Math.random() * Math.PI * 2,
+      swayAmp: type === "cloud" ? 0 : 0.6 + Math.random() * 0.8,
+      done: false,
+    });
+  }
+
+  function collect(it) {
+    if (it.type === "cloud") {
+      lives--;
+      shake = 12;
+      burst(it.x, it.y, "#94a3b8", 14);
+      beep(180, 0.3, "sawtooth", 0.07);
+      say(pickLine("hit"));
+      if (lives <= 0) endGame();
+    } else if (it.type === "gold") {
+      score += 5;
+      burst(it.x, it.y, "#fde68a", 18);
+      beep(1040, 0.15, "triangle", 0.06);
+      say(pickLine("gold"));
+    } else {
+      score += 1;
+      burst(it.x, it.y, "#ffb3cc", 8);
+      beep(520 + Math.random() * 120, 0.08, "sine", 0.05);
+      if (score % 5 === 0) say(pickLine("catch"));
+    }
+    updateHud();
+  }
+
+  function update(dt) {
+    t += dt;
+    if (keys.left) player.x -= 8 * dt;
+    if (keys.right) player.x += 8 * dt;
+    if (pointerX !== null) player.x += (pointerX - player.x) * 0.25 * dt;
+    player.x = Math.max(player.w / 2, Math.min(W - player.w / 2, player.x));
+
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawn();
+      spawnTimer = Math.max(18, 48 - level * 4) * (0.7 + Math.random() * 0.6);
+    }
+
+    for (const it of items) {
+      it.y += it.vy * dt;
+      it.sway += 0.03 * dt;
+      if (it.swayAmp) it.x += Math.sin(it.sway) * it.swayAmp * 0.6 * dt;
+      it.x = Math.max(10, Math.min(W - 10, it.x));
+    }
+
+    const top = player.y - player.h / 2, bottom = player.y + player.h / 2;
+    for (const it of items) {
+      if (it.done) continue;
+      if (state !== "play") break;
+      const hitY = it.y + it.r >= top && it.y - it.r <= bottom;
+      const hitX = Math.abs(it.x - player.x) <= player.w / 2 + it.r * 0.6;
+      if (hitY && hitX) { it.done = true; collect(it); }
+      else if (it.y > H + 30) it.done = true;
+    }
+    items = items.filter((it) => !it.done);
+
+    for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 0.05 * dt; p.life -= dt; }
+    particles = particles.filter((p) => p.life > 0);
+
+    const newLevel = 1 + Math.floor(score / 15);
+    if (newLevel !== level && state === "play") {
+      level = newLevel;
+      say(pickLine("level"));
+      beep(660, 0.2, "triangle", 0.05);
+    }
+    if (shake > 0) shake -= dt;
+  }
+
+  function drawPlayer() {
+    const x = player.x, y = player.y, hw = player.w / 2, hh = player.h / 2;
+    ctx.fillStyle = "#c084fc";
+    ctx.beginPath();
+    ctx.moveTo(x - hw, y - hh);
+    ctx.lineTo(x + hw, y - hh);
+    ctx.lineTo(x + hw - 12, y + hh);
+    ctx.lineTo(x - hw + 12, y + hh);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#ff8fb1";
+    ctx.fillRect(x - hw - 4, y - hh - 6, player.w + 8, 10);
+    ctx.fillStyle = "#1a0b26";
+    ctx.beginPath();
+    ctx.arc(x - 14, y - 2, 3, 0, Math.PI * 2);
+    ctx.arc(x + 14, y - 2, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255, 143, 177, .7)";
+    ctx.beginPath();
+    ctx.arc(x - 24, y + 6, 4, 0, Math.PI * 2);
+    ctx.arc(x + 24, y + 6, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawItem(it) {
+    ctx.save();
+    ctx.translate(it.x, it.y);
+    if (it.type === "cloud") {
+      ctx.fillStyle = "#475569";
+      ctx.beginPath();
+      ctx.arc(-10, 0, 14, 0, Math.PI * 2);
+      ctx.arc(8, -4, 19, 0, Math.PI * 2);
+      ctx.arc(22, 4, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#7dd3fc";
+      ctx.lineWidth = 2;
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * 12, 18);
+        ctx.lineTo(i * 12 - 2, 30);
+        ctx.stroke();
+      }
+    } else if (it.type === "gold") {
+      ctx.fillStyle = "#fde68a";
+      ctx.shadowColor = "#fde68a";
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, it.r * 0.7, it.r, 0.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "#ffb3cc";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, it.r * 0.6, it.r, 0.5 + Math.sin(it.sway) * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.save();
+    if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#1d1433");
+    g.addColorStop(1, "#2a1744");
+    ctx.fillStyle = g;
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+    ctx.fillStyle = "rgba(255, 255, 255, .35)";
+    for (let i = 0; i < 40; i++) ctx.fillRect((i * 97) % W, (i * 53 + t * 0.2) % H, 2, 2);
+    items.forEach((it) => drawItem(it));
+    particles.forEach((p) => {
+      ctx.globalAlpha = Math.max(0, p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+    drawPlayer();
+    ctx.restore();
+
+    if (state !== "play") {
+      ctx.fillStyle = "rgba(10, 5, 20, .55)";
+      ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f7eefe";
+      ctx.font = "bold 30px system-ui, sans-serif";
+      ctx.fillText(state === "menu" ? "SAKURA CATCH" : state === "paused" ? "PAUSED" : "GAME OVER", W / 2, H / 2 - 20);
+      ctx.font = "18px system-ui, sans-serif";
+      ctx.fillStyle = "#b49fcc";
+      ctx.fillText(
+        state === "menu" ? "Press Start, Space, or tap" : state === "paused" ? "Press Space to keep going" : "Score " + score + " · Best " + Math.max(bestScore, score),
+        W / 2, H / 2 + 18
+      );
+      ctx.textAlign = "left";
+    }
+  }
+
+  function start() {
+    score = 0; lives = 3; level = 1; items = []; particles = []; spawnTimer = 20;
+    player.x = W / 2;
+    pointerX = null;
+    state = "play";
+    startBtn.textContent = "Restart";
+    say(pickLine("start"));
+    updateHud();
+  }
+
+  function endGame() {
+    state = "over";
+    if (score > bestScore) { bestScore = score; saveBest(score); }
+    startBtn.textContent = "Play again";
+    say(pickLine("over"));
+    beep(220, 0.4, "sine", 0.06);
+    updateHud();
+  }
+
+  function togglePause() {
+    if (state === "play") { state = "paused"; say("Paused. Take a breath, I'll wait."); }
+    else if (state === "paused") { state = "play"; say("Okay, back to it."); }
+  }
+
+  startBtn.addEventListener("click", () => start());
+  muteBtn.addEventListener("click", () => {
+    muted = !muted;
+    muteBtn.textContent = muted ? "Sound: off" : "Sound: on";
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") keys.left = true;
+    if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") keys.right = true;
+    if (e.key === " ") {
+      e.preventDefault();
+      if (state === "menu" || state === "over") start();
+      else togglePause();
+    }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") keys.left = false;
+    if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") keys.right = false;
+  });
+  window.addEventListener("blur", () => {
+    if (state === "play") togglePause();
+    keys.left = false;
+    keys.right = false;
+  });
+
+  function toLogicalX(clientX) {
+    const r = cv.getBoundingClientRect();
+    return (clientX - r.left) * (W / r.width);
+  }
+  cv.addEventListener("pointerdown", (e) => {
+    pointerX = toLogicalX(e.clientX);
+    if (cv.setPointerCapture) cv.setPointerCapture(e.pointerId);
+    if (state === "menu" || state === "over") start();
+  });
+  cv.addEventListener("pointermove", (e) => { if (pointerX !== null) pointerX = toLogicalX(e.clientX); });
+  const release = () => { pointerX = null; };
+  cv.addEventListener("pointerup", release);
+  cv.addEventListener("pointercancel", release);
+
+  let last = 0;
+  function loop(ts) {
+    const dt = last ? Math.min(2, (ts - last) / 16.67) : 1;
+    last = ts;
+    if (state === "play") update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  updateHud();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+@app.route("/game")
+def game_page():
+    return Response(GAME_PAGE, mimetype="text/html")
 
 
 @app.route("/support")
