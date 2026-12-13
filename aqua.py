@@ -1177,6 +1177,30 @@ PAGE = r"""<!doctype html>
   box-shadow: 0 8px 24px rgba(255, 143, 177, .35);
 }
 #intro .intro-btn:hover { transform: translateY(-2px); }
+
+/* ---- study mode (calm and motivating) ---- */
+.study { max-width: 720px; width: calc(100% - 32px); margin: 12px auto; padding: 18px; box-sizing: border-box; background: linear-gradient(160deg, rgba(36, 21, 54, .96), rgba(27, 16, 40, .96)); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 10px 40px rgba(0, 0, 0, .25); }
+.study[hidden] { display: none; }
+.study-title { margin: 0 0 6px; color: var(--text); font-weight: 600; font-size: 18px; }
+.study-msg { color: var(--accent); font-size: 16px; min-height: 22px; margin: 8px 0 0; }
+.study-label { color: var(--muted); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; margin: 6px 0; }
+.study-panel { border-top: 1px solid var(--line); padding: 12px 0; }
+.study textarea, .study select { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: inherit; }
+.study select { width: auto; }
+.study-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; align-items: center; }
+.study-note { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+.timer { font-variant-numeric: tabular-nums; color: var(--text); font-size: 17px; min-width: 170px; }
+.mood[aria-pressed="true"] { background: linear-gradient(90deg, var(--accent), var(--accent-2)); color: #1a0b26; }
+.breath-wrap { display: flex; justify-content: center; padding: 8px 0; }
+.breath-circle { width: 120px; height: 120px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #ffe3ef, #c084fc 65%, #6b3fa0); box-shadow: 0 0 40px rgba(192, 132, 252, .4); transform: scale(.6); transition: transform .4s ease; }
+.breath-circle.on { animation: breathe 8s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { transform: scale(.6); } 50% { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .breath-circle.on { animation: none; transform: scale(.85); } }
+.study-card { min-height: 120px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 18px; border-radius: 14px; background: linear-gradient(135deg, #3a1d4f, #241536); border: 1px solid var(--line); cursor: pointer; color: var(--text); font-size: 18px; line-height: 1.4; }
+.study-opt { display: block; width: 100%; text-align: left; margin: 6px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; font: inherit; }
+.study-opt:disabled { cursor: default; }
+.study-good { border-color: #6ee7b7 !important; }
+.study-bad { border-color: #f87171 !important; }
 </style>
 </head>
 <body>
@@ -1207,8 +1231,85 @@ PAGE = r"""<!doctype html>
   <button class="chip" id="handsfree" aria-pressed="false">Always listening: say "Aqua"</button>
   <button class="chip" id="mute" aria-pressed="false">Voice replies: on</button>
   <button class="chip" id="bgm" aria-pressed="true">Music: on</button>
+  <button class="chip" id="studyToggle" aria-pressed="false">Study mode</button>
   <button class="chip" id="clear" type="button">Clear chat</button>
 </div>
+
+<section class="study" id="study" hidden aria-label="Study mode">
+  <div class="study-head">
+    <h3 class="study-title">Study mode</h3>
+    <p class="study-note" id="studyGreet">Take your time. One small step at a time.</p>
+    <p class="study-msg" id="studyMsg" aria-live="polite"></p>
+  </div>
+
+  <div class="study-panel" id="studyBreath">
+    <p class="study-label">Breathe first</p>
+    <div class="breath-wrap"><div class="breath-circle" id="breathCircle"></div></div>
+    <p class="study-note" id="breathText">A minute of slow breathing helps you focus.</p>
+    <div class="study-row">
+      <button class="chip" id="breathBtn" type="button">Start breathing</button>
+      <button class="chip" id="breathSkip" type="button">Skip</button>
+    </div>
+  </div>
+
+  <div class="study-panel">
+    <p class="study-label">How are you feeling?</p>
+    <div class="study-row">
+      <button class="chip mood" data-mood="calm" aria-pressed="false" type="button">Calm</button>
+      <button class="chip mood" data-mood="okay" aria-pressed="false" type="button">Okay</button>
+      <button class="chip mood" data-mood="stressed" aria-pressed="false" type="button">Stressed</button>
+    </div>
+    <p class="study-note" id="moodNote"></p>
+  </div>
+
+  <div class="study-panel">
+    <p class="study-label">Your material</p>
+    <textarea id="studySrc" rows="5" maxlength="4000" placeholder="Paste your notes here, or type a topic like 'photosynthesis'"></textarea>
+    <div class="study-row">
+      <select id="studyCount" aria-label="How many questions">
+        <option value="5">5 of each</option>
+        <option value="8">8 of each</option>
+        <option value="10">10 of each</option>
+      </select>
+      <select id="studyLevel" aria-label="Difficulty">
+        <option value="gentle">Gentle</option>
+        <option value="normal" selected>Normal</option>
+        <option value="challenge">Challenge</option>
+      </select>
+      <button class="chip" id="studyMake" type="button">Make my study set</button>
+      <button class="chip" id="studyMistakes" type="button">Quiz my mistakes</button>
+    </div>
+  </div>
+
+  <div class="study-panel">
+    <p class="study-label">Focus timer and sounds</p>
+    <div class="study-row">
+      <span class="timer" id="pomoTime">Focus 25:00</span>
+      <button class="chip" id="pomoStart" type="button">Start focus</button>
+      <button class="chip" id="pomoReset" type="button">Reset</button>
+    </div>
+    <div class="study-row">
+      <label class="study-note" for="ambient">Background sound</label>
+      <select id="ambient" aria-label="Background sound">
+        <option value="off">Off</option>
+        <option value="rain">Soft rain</option>
+        <option value="wave">Ocean hush</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="study-panel">
+    <p class="study-label">Your progress</p>
+    <p class="study-note" id="statsLine"></p>
+  </div>
+
+  <div class="study-panel">
+    <p class="study-label">Saved sets</p>
+    <div class="study-row" id="libraryRow"></div>
+  </div>
+
+  <div id="studyOut"></div>
+</section>
 
 <section class="chat" id="chat" aria-label="Conversation">
   <p class="hint" id="hint">Try: "Aqua, what time is it?", "Quiz me", "Start focus", "Add milk to my list", "Convert 5 miles to km"</p>
@@ -1299,6 +1400,400 @@ PAGE = r"""<!doctype html>
     if (BGM.isOn()) BGM.stop(); else BGM.start();
     syncBgm();
   });
+
+  // ---- Study mode: calm, motivating flashcards, quiz, focus timer and progress ----
+  const studyEl = $("study"), studySrc = $("studySrc"), studyOut = $("studyOut");
+  const WRONG_KEY = "aqua_study_wrong", BOX_KEY = "aqua_study_boxes", STATS_KEY = "aqua_study_stats", LIB_KEY = "aqua_study_library";
+  const LEVELS = ["Sprout", "Bloom", "Blossom", "Sakura Master"];
+  const TIPS = [
+    "Short, steady sessions beat long, exhausting ones.",
+    "Drink some water before you start. Your brain runs on it.",
+    "Explain a card out loud. If you can, you really know it.",
+    "Put your phone in another room for the next 25 minutes.",
+    "Slow is smooth, and smooth is fast.",
+  ];
+  const CHEER = [
+    "Nice. Your brain just leveled up a little.",
+    "Look at you go. Don't get cocky.",
+    "Correct! I'm not impressed. Okay, I'm a little impressed.",
+    "Steady and smart. Keep it calm like that.",
+    "That one's yours now.",
+  ];
+  const OOPS = [
+    "That's okay. Mistakes are how it sticks. Take a breath.",
+    "Not quite, but you'll get it next time. Slowly is fine.",
+    "Nope, but now you know. That counts.",
+  ];
+  const MOOD_LINES = {
+    calm: "Good. Let's use that calm energy.",
+    okay: "Okay is a fine place to start.",
+    stressed: "Let's go gently. I set it to 5 questions on Gentle. No rush.",
+  };
+  let activeCards = null, ambientNodes = null, calmCtx = null;
+  let breathTimer = null, breathEnd = null;
+  let pomoLeft = 25 * 60, pomoMode = "focus", pomoTimer = null;
+
+  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  function mk(tag, cls, txt) { const n = document.createElement(tag); if (cls) n.className = cls; if (txt != null) n.textContent = txt; return n; }
+  function sayStudy(text) { $("studyMsg").textContent = text; }
+  function loadJSON(key, fallback) { try { const v = JSON.parse(localStorage.getItem(key)); return v == null ? fallback : v; } catch (e) { return fallback; } }
+  function saveJSON(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {} }
+  function loadWrong() { return loadJSON(WRONG_KEY, []); }
+  function saveWrong(list) { saveJSON(WRONG_KEY, list.slice(-60)); }
+  const cardKey = (c) => c.q.slice(0, 120);
+
+  // ---- progress, points, levels and streaks ----
+  const dayKey = (d) => d.toLocaleDateString("en-CA");
+  function loadStats() {
+    const s = loadJSON(STATS_KEY, null);
+    return Object.assign({ days: {}, points: 0, answered: 0, correct: 0 }, s && typeof s === "object" ? s : {});
+  }
+  function saveStats(s) { saveJSON(STATS_KEY, s); }
+  function streakDays(s) {
+    const d = new Date();
+    if (!s.days[dayKey(d)]) d.setDate(d.getDate() - 1);
+    let n = 0;
+    while (s.days[dayKey(d)]) { n++; d.setDate(d.getDate() - 1); }
+    return n;
+  }
+  function renderStats() {
+    const s = loadStats();
+    const lvl = LEVELS[Math.min(LEVELS.length - 1, Math.floor(s.points / 100))];
+    const today = s.days[dayKey(new Date())] || 0;
+    $("statsLine").textContent = `${lvl} · ${s.points} points · ${streakDays(s)}-day streak · ${today} session(s) today · ${s.correct} of ${s.answered} quiz answers right`;
+  }
+  function addPoints(n) { const s = loadStats(); s.points += n; saveStats(s); renderStats(); }
+  function recordAnswer(correct) { const s = loadStats(); s.answered++; if (correct) s.correct++; saveStats(s); renderStats(); }
+  function addSession() { const s = loadStats(); const k = dayKey(new Date()); s.days[k] = (s.days[k] || 0) + 1; saveStats(s); renderStats(); }
+
+  // ---- sounds: a chime when the timer ends, and soft background sounds ----
+  function getCalmCtx() {
+    try {
+      if (!calmCtx) calmCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (calmCtx.state === "suspended") calmCtx.resume();
+      return calmCtx;
+    } catch (e) { return null; }
+  }
+  function chime() {
+    const c = getCalmCtx();
+    if (!c) return;
+    [523.25, 659.25, 783.99].forEach((f, i) => {
+      const o = c.createOscillator(), g = c.createGain();
+      const t = c.currentTime + i * 0.35;
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.12, t + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 1.2);
+      o.connect(g).connect(c.destination);
+      o.start(t); o.stop(t + 1.3);
+    });
+  }
+  function stopAmbient() {
+    if (ambientNodes) {
+      try { ambientNodes.src.stop(); if (ambientNodes.lfo) ambientNodes.lfo.stop(); } catch (e) {}
+      ambientNodes = null;
+    }
+  }
+  function setAmbient(kind) {
+    stopAmbient();
+    if (kind === "off") return;
+    const c = getCalmCtx();
+    if (!c) return;
+    const buf = c.createBuffer(1, c.sampleRate * 2, c.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const src = c.createBufferSource();
+    src.buffer = buf; src.loop = true;
+    const filter = c.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = kind === "rain" ? 1400 : 420;
+    const gain = c.createGain();
+    gain.gain.value = kind === "rain" ? 0.05 : 0.06;
+    let lfo = null;
+    if (kind === "wave") {
+      lfo = c.createOscillator();
+      lfo.frequency.value = 0.09;
+      const depth = c.createGain();
+      depth.gain.value = 0.03;
+      lfo.connect(depth).connect(gain.gain);
+      lfo.start();
+    }
+    src.connect(filter).connect(gain).connect(c.destination);
+    src.start();
+    ambientNodes = { src, lfo };
+  }
+
+  // ---- breathing ----
+  function stopBreath() {
+    clearInterval(breathTimer); clearTimeout(breathEnd);
+    breathTimer = null; breathEnd = null;
+    $("breathCircle").classList.remove("on");
+    $("breathBtn").textContent = "Start breathing";
+    $("breathText").textContent = "Nice. You're ready. Let's study.";
+  }
+  function startBreath() {
+    const txt = $("breathText");
+    let inhale = true;
+    $("breathCircle").classList.add("on");
+    $("breathBtn").textContent = "Stop";
+    txt.textContent = "Breathe in... slowly.";
+    clearInterval(breathTimer);
+    breathTimer = setInterval(() => {
+      inhale = !inhale;
+      txt.textContent = inhale ? "Breathe in... slowly." : "Breathe out... let it go.";
+    }, 4000);
+    clearTimeout(breathEnd);
+    breathEnd = setTimeout(stopBreath, 60000);
+  }
+  $("breathBtn").addEventListener("click", () => { if (breathTimer) stopBreath(); else startBreath(); });
+  $("breathSkip").addEventListener("click", () => { stopBreath(); $("studyBreath").hidden = true; });
+
+  // ---- flashcards: cards you miss come back first ----
+  function showCards(box, cards) {
+    box.innerHTML = "";
+    if (!cards.length) return;
+    const boxes = loadJSON(BOX_KEY, {});
+    const order = cards
+      .map((c, idx) => ({ c, idx, level: boxes[cardKey(c)] || 0 }))
+      .sort((a, b) => a.level - b.level || a.idx - b.idx)
+      .map((x) => x.c);
+    let i = 0, flipped = false, gotThisRound = 0;
+    const card = mk("div", "study-card");
+    card.tabIndex = 0;
+    const label = mk("p", "study-note");
+    const bar = mk("p", "study-note", `Got it this round: 0 of ${order.length}`);
+    const prev = mk("button", "chip", "Previous");
+    const flip = mk("button", "chip", "Flip");
+    const next = mk("button", "chip", "Next");
+    const read = mk("button", "chip", "Read aloud");
+    const still = mk("button", "chip", "Still learning");
+    const got = mk("button", "chip", "Got it");
+    [prev, flip, next, read, still, got].forEach((b) => { b.type = "button"; });
+
+    function draw() {
+      flipped = false;
+      card.textContent = order[i].q;
+      label.textContent = `Card ${i + 1} of ${order.length} · space or tap to flip`;
+    }
+    function flipCard() { flipped = !flipped; card.textContent = flipped ? order[i].a : order[i].q; }
+    function nextCard() { i = (i + 1) % order.length; draw(); }
+    function prevCard() { i = (i - 1 + order.length) % order.length; draw(); }
+    function mark(good) {
+      const b = loadJSON(BOX_KEY, {});
+      const k = cardKey(order[i]);
+      b[k] = good ? Math.min((b[k] || 0) + 1, 3) : 0;
+      saveJSON(BOX_KEY, b);
+      if (good) { gotThisRound++; addPoints(5); sayStudy(pick(CHEER)); }
+      else sayStudy(pick(OOPS));
+      bar.textContent = `Got it this round: ${gotThisRound} of ${order.length}`;
+      nextCard();
+    }
+    card.addEventListener("click", flipCard);
+    flip.addEventListener("click", flipCard);
+    next.addEventListener("click", nextCard);
+    prev.addEventListener("click", prevCard);
+    read.addEventListener("click", () => speak(flipped ? order[i].a : order[i].q, "neutral"));
+    still.addEventListener("click", () => mark(false));
+    got.addEventListener("click", () => mark(true));
+    activeCards = { flip: flipCard, next: nextCard, prev: prevCard };
+
+    const row1 = mk("div", "study-row"), row2 = mk("div", "study-row");
+    row1.append(prev, flip, next, read);
+    row2.append(still, got);
+    box.append(card, label, bar, row1, row2);
+    draw();
+  }
+
+  // ---- quiz: streaks, encouraging replies, and a calm summary ----
+  function showQuiz(box, questions) {
+    box.innerHTML = "";
+    if (!questions.length) return;
+    let i = 0, score = 0, run = 0;
+    function ask() {
+      box.innerHTML = "";
+      if (i >= questions.length) {
+        const pct = Math.round((score / questions.length) * 100);
+        box.append(mk("p", "study-title", `You got ${score} of ${questions.length} (${pct}%)`));
+        box.append(mk("p", "study-note", pct >= 80 ? "Wow. Excellent work today." : pct >= 50 ? "Solid. You're getting there." : "Every session counts. Come back fresh and try again."));
+        const again = mk("button", "chip", "Try the quiz again");
+        again.type = "button";
+        again.addEventListener("click", () => { i = 0; score = 0; run = 0; ask(); });
+        box.append(again);
+        return;
+      }
+      const qu = questions[i];
+      box.append(mk("p", "study-title", `Question ${i + 1} of ${questions.length}`));
+      box.append(mk("p", "", qu.q));
+      const feedback = mk("p", "study-note");
+      const nextBtn = mk("button", "chip", i + 1 < questions.length ? "Next question" : "See my score");
+      nextBtn.type = "button";
+      nextBtn.hidden = true;
+      nextBtn.addEventListener("click", () => { i++; ask(); });
+      qu.choices.forEach((c, idx) => {
+        const b = mk("button", "study-opt", c);
+        b.type = "button";
+        b.addEventListener("click", () => {
+          const opts = box.querySelectorAll(".study-opt");
+          opts.forEach((x) => { x.disabled = true; });
+          if (idx === qu.answer) {
+            b.classList.add("study-good");
+            score++; run++;
+            feedback.textContent = (run > 1 ? `${run} in a row! ` : "") + "Correct. " + (qu.explain || "");
+            addPoints(10);
+            recordAnswer(true);
+            sayStudy(pick(CHEER));
+          } else {
+            run = 0;
+            b.classList.add("study-bad");
+            opts[qu.answer].classList.add("study-good");
+            feedback.textContent = "Not quite. " + (qu.explain || "");
+            const list = loadWrong();
+            list.push(qu);
+            saveWrong(list);
+            recordAnswer(false);
+            sayStudy(pick(OOPS));
+          }
+          nextBtn.hidden = false;
+        });
+        box.append(b);
+      });
+      box.append(feedback, nextBtn);
+    }
+    ask();
+  }
+
+  // ---- one study set: flashcards, quiz and a save button ----
+  function renderSet(set) {
+    activeCards = null;
+    studyOut.innerHTML = "";
+    const head = mk("div", "study-row");
+    const save = mk("button", "chip", "Save to library");
+    save.type = "button";
+    save.addEventListener("click", () => { saveToLibrary(set); save.textContent = "Saved"; save.disabled = true; });
+    head.append(mk("p", "study-label", set.title || "Your study set"), save);
+    const cardsBox = mk("div"), quizBox = mk("div");
+    studyOut.append(head, mk("p", "study-label", "Flashcards"), cardsBox, mk("p", "study-label", "Quiz"), quizBox);
+    showCards(cardsBox, set.cards || []);
+    showQuiz(quizBox, set.quiz || []);
+  }
+
+  // ---- saved sets library (kept in this browser) ----
+  function saveToLibrary(set) {
+    const lib = loadJSON(LIB_KEY, []);
+    lib.unshift({ title: set.title, cards: set.cards, quiz: set.quiz });
+    saveJSON(LIB_KEY, lib.slice(0, 12));
+    renderLibrary();
+  }
+  function renderLibrary() {
+    const row = $("libraryRow");
+    row.innerHTML = "";
+    const lib = loadJSON(LIB_KEY, []);
+    if (!lib.length) { row.append(mk("p", "study-note", "Sets you save will show up here.")); return; }
+    lib.forEach((item, idx) => {
+      const open = mk("button", "chip", item.title || "Saved set");
+      open.type = "button";
+      open.addEventListener("click", () => { renderSet(item); sayStudy("Here's your saved set. Take it slow."); });
+      const del = mk("button", "chip", "Delete");
+      del.type = "button";
+      del.addEventListener("click", () => { const l = loadJSON(LIB_KEY, []); l.splice(idx, 1); saveJSON(LIB_KEY, l); renderLibrary(); });
+      row.append(open, del);
+    });
+  }
+
+  // ---- focus timer: 25 minutes of focus, then a 5 minute break ----
+  function pomoDraw() {
+    const m = String(Math.floor(pomoLeft / 60)).padStart(2, "0");
+    const s = String(pomoLeft % 60).padStart(2, "0");
+    $("pomoTime").textContent = `${pomoMode === "focus" ? "Focus" : "Break"} ${m}:${s}`;
+  }
+  function pomoTick() {
+    pomoLeft--;
+    if (pomoLeft <= 0) {
+      chime();
+      pomoMode = pomoMode === "focus" ? "break" : "focus";
+      pomoLeft = (pomoMode === "focus" ? 25 : 5) * 60;
+      sayStudy(pomoMode === "break" ? "Focus done. Stand up, stretch, and drink some water." : "Break's over. Back to it, you've got this.");
+    }
+    pomoDraw();
+  }
+  $("pomoStart").addEventListener("click", () => {
+    getCalmCtx();
+    if (pomoTimer) {
+      clearInterval(pomoTimer); pomoTimer = null;
+      $("pomoStart").textContent = "Resume";
+    } else {
+      pomoTimer = setInterval(pomoTick, 1000);
+      $("pomoStart").textContent = "Pause";
+    }
+  });
+  $("pomoReset").addEventListener("click", () => {
+    clearInterval(pomoTimer); pomoTimer = null;
+    pomoMode = "focus"; pomoLeft = 25 * 60;
+    pomoDraw();
+    $("pomoStart").textContent = "Start focus";
+  });
+  $("ambient").addEventListener("change", (e) => setAmbient(e.target.value));
+
+  // ---- opening, moods, making a set, mistakes, keyboard ----
+  $("studyToggle").addEventListener("click", () => {
+    const opening = studyEl.hidden;
+    studyEl.hidden = !opening;
+    $("studyToggle").setAttribute("aria-pressed", String(opening));
+    if (opening) { $("studyGreet").textContent = pick(TIPS); studySrc.focus(); }
+    else { stopAmbient(); $("ambient").value = "off"; }
+  });
+
+  document.querySelectorAll(".mood").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".mood").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      const m = btn.dataset.mood;
+      $("moodNote").textContent = MOOD_LINES[m] || "";
+      if (m === "stressed") { $("studyCount").value = "5"; $("studyLevel").value = "gentle"; }
+    });
+  });
+
+  $("studyMake").addEventListener("click", async () => {
+    const source = studySrc.value.trim();
+    if (source.length < 10) { sayStudy("Give me a bit more to work with, at least a sentence."); return; }
+    sayStudy("Give me a moment. I'm making your study set...");
+    try {
+      const res = await fetch("/api/study", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source, count: Number($("studyCount").value), level: $("studyLevel").value }),
+      });
+      const d = await res.json();
+      if (!res.ok) { sayStudy(d.error || "Something went wrong. Try again."); return; }
+      const title = source.slice(0, 36) + (source.length > 36 ? "..." : "");
+      renderSet({ title, cards: d.cards || [], quiz: d.quiz || [] });
+      addSession();
+      sayStudy("Flashcards first, then the quiz. You've got this.");
+    } catch (e) {
+      sayStudy("I can't reach my brain right now. Try again in a bit.");
+    }
+  });
+
+  $("studyMistakes").addEventListener("click", () => {
+    const list = loadWrong();
+    activeCards = null;
+    studyOut.innerHTML = "";
+    if (!list.length) { sayStudy("No mistakes saved yet. Take a quiz first, and I'll keep track."); return; }
+    const quizBox = mk("div");
+    studyOut.append(mk("p", "study-label", "Your recent mistakes"), quizBox);
+    showQuiz(quizBox, list.slice(-10));
+    sayStudy("Let's fix these together. No pressure.");
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (!activeCards || studyEl.hidden) return;
+    if (/^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
+    if (e.key === " ") { e.preventDefault(); activeCards.flip(); }
+    else if (e.key === "ArrowRight") activeCards.next();
+    else if (e.key === "ArrowLeft") activeCards.prev();
+  });
+
+  renderStats();
+  renderLibrary();
+  pomoDraw();
 
   // Intro screen: the button click also unlocks sound (voice and music)
   const intro = $("intro");
@@ -1601,6 +2096,86 @@ PAGE = r"""<!doctype html>
 </body>
 </html>
 """
+
+
+# ---- Study mode: Gemini makes flashcards and a quiz from the user's notes ----
+def gemini_study(source, count, level="normal"):
+    """Return {"cards": [...], "quiz": [...]} or None if no key is set."""
+    if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("PASTE"):
+        return None
+    prompt = (
+        f"Make a study set from the material below. Create {count} flashcards and {count} quiz questions. "
+        "Use only the material. Flashcards: a short question and a short answer. "
+        "Quiz: a question, exactly 4 choices, the index (0 to 3) of the correct choice, and a one-sentence explanation. "
+        'Reply with JSON only, in this shape: {"cards":[{"q":"","a":""}],"quiz":[{"q":"","choices":["","","",""],"answer":0,"explain":""}]}'
+        "\n\nMATERIAL:\n" + source
+    )
+    hints = {
+        "gentle": " Keep the questions simple, friendly and encouraging.",
+        "challenge": " Make the questions harder, testing understanding rather than memory.",
+    }
+    prompt += hints.get(level, "")
+    body = json.dumps({
+        "systemInstruction": {"parts": [{"text": "You are Aqua, a careful study tutor. Be accurate and clear."}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"maxOutputTokens": 4096, "temperature": 0.4,
+                             "responseMimeType": "application/json"},
+    }).encode("utf-8")
+    req = Request(
+        "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent",
+        data=body,
+        headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urlopen(req, timeout=40) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    raw = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+    study = json.loads(raw)
+
+    cards = []
+    for c in study.get("cards", []):
+        if isinstance(c, dict) and c.get("q") and c.get("a"):
+            cards.append({"q": str(c["q"])[:300], "a": str(c["a"])[:300]})
+    quiz = []
+    for q in study.get("quiz", []):
+        if not isinstance(q, dict):
+            continue
+        choices = [str(x)[:200] for x in q.get("choices", [])][:4]
+        try:
+            answer = int(q.get("answer", -1))
+        except (TypeError, ValueError):
+            answer = -1
+        if len(choices) == 4 and 0 <= answer < 4 and q.get("q"):
+            quiz.append({"q": str(q["q"])[:300], "choices": choices, "answer": answer,
+                         "explain": str(q.get("explain", ""))[:300]})
+    cards, quiz = cards[:count], quiz[:count]
+    if not cards and not quiz:
+        return None
+    return {"cards": cards, "quiz": quiz}
+
+
+@app.route("/api/study", methods=["POST"])
+def study_route():
+    data = request.get_json(silent=True) or {}
+    source = str(data.get("source", "")).strip()[:4000]
+    try:
+        count = int(data.get("count", 5))
+    except (TypeError, ValueError):
+        count = 5
+    count = max(3, min(10, count))
+    level = str(data.get("level", "normal"))
+    if level not in ("gentle", "normal", "challenge"):
+        level = "normal"
+    if len(source) < 10:
+        return jsonify(error="Give me a bit more to work with, at least a sentence."), 400
+    try:
+        result = gemini_study(source, count, level)
+    except Exception as e:
+        print("Study failed:", repr(e), flush=True)
+        result = None
+    if not result:
+        return jsonify(error="I couldn't make the study set right now. Try again in a bit, or use shorter notes."), 503
+    return jsonify(result)
 
 
 # ---- makes Aqua installable as an app (Install / Add to Home Screen) ----
