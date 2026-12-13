@@ -1343,6 +1343,7 @@ PAGE = r"""<!doctype html>
       <button class="chip jmood" data-score="1" aria-pressed="false" type="button">Rough</button>
     </div>
     <textarea id="journalNote" rows="4" maxlength="500" placeholder="Write as much or as little as you like. Only this browser can see it."></textarea>
+    <label class="study-note journal-deep"><input type="checkbox" id="journalDeep"> Let Aqua write a deeper reply. This sends your note to Google's AI, so leave it off for private things.</label>
     <div class="study-row">
       <button class="chip" id="journalSave" type="button">Save to my journal</button>
       <button class="chip" id="journalSound" type="button" aria-pressed="true">Sound: on</button>
@@ -1860,23 +1861,24 @@ PAGE = r"""<!doctype html>
   const SCORE_NAMES = { 5: "Great", 4: "Good", 3: "Okay", 2: "Meh", 1: "Rough" };
   const JOURNAL_REPLIES = {
     5: [
-      "Yes! Hold onto that feeling. Don't let it go to your head, though.",
-      "That's wonderful. Days like this are worth remembering.",
+      "Yes! Hold onto that feeling. Write down what made today great, so you can come back to it on harder days.",
+      "That's wonderful to hear. Days like this are worth remembering, and you deserve every bit of it.",
     ],
     4: [
-      "Nice. Quietly good days count too.",
-      "Good to hear. Keep doing whatever is working for you.",
+      "Good to hear. Those quietly good days are the ones that keep us going. Hold on to whatever made it feel that way.",
+      "Nice. A good day doesn't have to be a big day. Let yourself enjoy it, and rest well tonight.",
     ],
     3: [
-      "Okay is still a day you got through. That's something.",
-      "Not every day has to be big. Rest up tonight.",
+      "Okay is still a day you got through, and that counts for more than you think. You don't need every day to be big. Rest well tonight, and be a little proud of yourself for showing up.",
+      "Not every day has to feel great to be a good one. Be gentle with yourself, and give yourself a little time to recharge.",
     ],
     2: [
-      "Some days are just gray. Be kind to yourself today.",
-      "That sounds draining. Maybe do one small kind thing for yourself tonight.",
+      "Some days just drain everything out of you, and that's real. You don't have to pretend it was fine. Try to do one small thing that feels kind tonight, like a warm drink or a short walk. Tomorrow doesn't have to be perfect either.",
+      "That sounds tiring, and it makes sense that you feel this way. Be patient with yourself. If it keeps weighing on you, talking to someone you trust can make it lighter.",
     ],
     1: [
-      "That sounds really hard, and I'm glad you wrote it down. Be gentle with yourself. If it feels heavy, please talk to someone you trust.",
+      "That sounds really heavy, and I'm glad you wrote it down instead of carrying it alone. You don't have to make sense of everything tonight. Feelings from hard times can come back in waves, and that doesn't mean you're going backwards. Be kind to yourself, drink some water, and try to rest. If it still feels like too much, talking to someone you trust, or calling Tele-MANAS at 14416 (free, in India), is a brave and good step.",
+      "I'm sorry you're going through this. Your feelings are valid, and you don't have to handle them all by yourself. Please reach out to someone you trust today, even just to say you're having a hard time. If you ever feel unsafe, call Tele-MANAS at 14416 in India or your local emergency number right away.",
     ],
   };
   let journalScore = 0, journalSoundOn = false;
@@ -1949,23 +1951,43 @@ PAGE = r"""<!doctype html>
     });
   });
 
-  $("journalSave").addEventListener("click", () => {
+  $("journalSave").addEventListener("click", async () => {
     if (!journalScore) { $("journalReply").textContent = "Pick how today felt first, then I'll listen."; return; }
+    const score = journalScore;
     const note = $("journalNote").value.trim().slice(0, 500);
-    const reply = pick(JOURNAL_REPLIES[journalScore]);
+    let reply = pick(JOURNAL_REPLIES[score]);
+    let problem = "";
+    const saveBtn = $("journalSave");
+    if (note && $("journalDeep").checked) {
+      saveBtn.disabled = true;
+      $("journalReply").textContent = "Aqua is thinking about what you wrote...";
+      try {
+        const res = await fetch("/api/journal-reply", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ note, score }),
+        });
+        let d = {};
+        try { d = await res.json(); } catch (err) { d = {}; }
+        if (res.ok && d.reply) reply = d.reply;
+        else problem = d.error || "I couldn't write a deeper reply this time.";
+      } catch (err) {
+        problem = "I can't reach my brain right now.";
+      }
+      saveBtn.disabled = false;
+    }
     const now = new Date();
     const list = loadJournal();
     list.push({
       id: Date.now(),
       date: dayKey(now),
       time: now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
-      score: journalScore,
+      score,
       note,
       reply,
     });
     saveJournal(list);
-    $("journalReply").textContent = "Aqua: " + reply;
-    speak(reply, journalScore >= 4 ? "happy" : journalScore <= 2 ? "sad" : "neutral");
+    $("journalReply").textContent = (problem ? problem + " Here's what I can say for now. " : "") + "Aqua: " + reply;
+    if (reply.length < 300) speak(reply, score >= 4 ? "happy" : score <= 2 ? "sad" : "neutral");
     $("journalNote").value = "";
     journalScore = 0;
     document.querySelectorAll(".jmood").forEach((b) => b.setAttribute("aria-pressed", "false"));
@@ -2386,6 +2408,69 @@ def study_route():
     if not result:
         return jsonify(error="I couldn't make the study set right now. Try again in a bit, or use shorter notes."), 503
     return jsonify(result)
+
+
+# ---- Journal replies: a longer, caring reply from Gemini (only when the user asks) ----
+JOURNAL_PERSONA = (
+    "You are Aqua, a gentle and caring companion writing a reply in someone's private mood journal. "
+    "They have just written about their day or a memory. Reply warmly in four to six sentences of plain text. "
+    "First, reflect back the specific feeling or situation they described, in your own words. "
+    "Then tell them their feelings make sense. Offer one gentle, realistic comfort or next step. "
+    "Be soft and kind, with no teasing, sarcasm or judging. Ask at most one question, and never pry for details. "
+    "Do not use markdown, lists or emojis. "
+    "If they mention hurting themselves or feeling unsafe, tell them clearly that they deserve support right now, "
+    "and encourage them to reach out to someone they trust, to Tele-MANAS at 14416 in India (free, 24 hours), "
+    "or to local emergency services."
+)
+JOURNAL_MOODS = {5: "great", 4: "good", 3: "okay", 2: "meh", 1: "rough"}
+
+
+def gemini_comfort(note, score):
+    """Ask Gemini for a longer, caring reply to a journal entry. None if no key is set."""
+    if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("PASTE"):
+        return None
+    body = json.dumps({
+        "systemInstruction": {"parts": [{"text": JOURNAL_PERSONA}]},
+        "contents": [{"role": "user", "parts": [{"text": "Mood today: " + JOURNAL_MOODS.get(score, "okay") + ". Journal entry: " + note}]}],
+        "generationConfig": {"maxOutputTokens": 800, "temperature": 0.8},
+    }).encode("utf-8")
+    req = Request(
+        "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent",
+        data=body,
+        headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urlopen(req, timeout=60) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    out = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+    if out and out[-1] not in ".!?\"'":
+        cut = max(out.rfind("."), out.rfind("!"), out.rfind("?"))
+        if cut > 20:
+            out = out[:cut + 1]
+    return out[:1200] or None
+
+
+@app.route("/api/journal-reply", methods=["POST"])
+def journal_reply_route():
+    data = request.get_json(silent=True) or {}
+    note = str(data.get("note", "")).strip()[:500]
+    try:
+        score = int(data.get("score", 3))
+    except (TypeError, ValueError):
+        score = 3
+    score = max(1, min(5, score))
+    if len(note) < 3:
+        return jsonify(error="Write a little more so I can understand."), 400
+    try:
+        reply = gemini_comfort(note, score)
+    except Exception as e:
+        print("Journal reply failed:", repr(e), flush=True)
+        if getattr(e, "code", None) == 429:
+            return jsonify(error="Google's free limit is used up for now."), 429
+        reply = None
+    if not reply:
+        return jsonify(error="I couldn't write a deeper reply right now."), 503
+    return jsonify(reply=reply)
 
 
 # ---- Support page: free for now, with an optional donation button ----
