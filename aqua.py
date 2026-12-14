@@ -1250,6 +1250,7 @@ PAGE = r"""<!doctype html>
   <button class="chip" id="bgm" aria-pressed="true">Music: on</button>
   <button class="chip" id="studyToggle" aria-pressed="false">Study mode</button>
   <button class="chip" id="journalToggle" aria-pressed="false">Mood journal</button>
+  <a class="chip" href="/vibe" style="text-decoration:none">Vibe Room</a>
   <button class="chip" id="clear" type="button">Clear chat</button>
 </div>
 
@@ -1372,7 +1373,7 @@ PAGE = r"""<!doctype html>
   <button class="send" type="submit">Send</button>
 </form>
 
-<footer>Aqua remembers things on this browser only. Say "forget everything" to erase them. Voice works best in Chrome, Edge or Safari. <a href="/support" style="color:inherit">Support Aqua</a> · <a href="/game" style="color:inherit">Play Sakura Catch</a></footer>
+<footer>Aqua remembers things on this browser only. Say "forget everything" to erase them. Voice works best in Chrome, Edge or Safari. <a href="/support" style="color:inherit">Support Aqua</a> · <a href="/game" style="color:inherit">Play Sakura Catch</a> · <a href="/vibe" style="color:inherit">Vibe Room</a></footer>
 
 <script>
 (() => {
@@ -2496,6 +2497,433 @@ __BUTTON__
 <p class="fine"><b>Nothing is for sale yet, and nobody will be charged.</b> Later we might offer extras like more AI chats or longer voice replies. If that happens, you'll hear it here first.</p>
 <a class="back" href="/">Back to Aqua</a>
 </main></body></html>"""
+
+
+# ---- Vibe Room: pick a song, Aqua finds it, the light follows the mood ----
+VIBE_MOODS = ("calm", "happy", "romantic", "sad", "energetic", "focus")
+_VIBE_CACHE = {}
+
+
+def classify_mood(title):
+    """Ask Gemini for one mood word for a song title. Falls back to 'calm' if anything goes wrong."""
+    if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("PASTE"):
+        return "calm"
+    prompt = ("Song: " + title + "\nReply with exactly one word from this list: "
+              "calm, happy, romantic, sad, energetic, focus.")
+    body = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"maxOutputTokens": 64, "temperature": 0},
+    }).encode("utf-8")
+    req = Request(
+        "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent",
+        data=body,
+        headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        parts = data["candidates"][0]["content"]["parts"]
+        word = re.sub(r"[^a-z]", "", "".join(p.get("text", "") for p in parts).lower())
+        return word if word in VIBE_MOODS else "calm"
+    except Exception:
+        return "calm"
+
+
+VIBE_PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d0716">
+<title>Vibe Room</title>
+<style>
+@property --c1 { syntax: "<color>"; inherits: true; initial-value: #7c3aed; }
+@property --c2 { syntax: "<color>"; inherits: true; initial-value: #be185d; }
+:root {
+  --c1: #7c3aed; --c2: #be185d; --speed: 10s;
+  --text: #f7eefe; --muted: #b9a6d1; --card: rgba(20, 10, 31, .65); --line: rgba(255, 255, 255, .14);
+  color-scheme: dark;
+  transition: --c1 1.5s ease, --c2 1.5s ease, --speed 1.5s ease;
+}
+html, body { margin: 0; min-height: 100%; background: #0d0716; color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+body { overflow-x: hidden; }
+.glow {
+  position: fixed; inset: -20%; z-index: 0; pointer-events: none; opacity: .4; filter: blur(30px);
+  background:
+    radial-gradient(circle at 30% 25%, var(--c1), transparent 55%),
+    radial-gradient(circle at 72% 78%, var(--c2), transparent 55%);
+  animation: breathe var(--speed) ease-in-out infinite alternate;
+}
+@keyframes breathe { from { opacity: .25; transform: scale(1); } to { opacity: .65; transform: scale(1.08); } }
+.wrap { position: relative; z-index: 1; max-width: 680px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
+header { text-align: center; }
+header .back { color: var(--muted); text-decoration: none; font-size: 14px; }
+h1 { margin: 6px 0 4px; font-size: 28px; }
+h2 { font-size: 18px; margin: 24px 0 10px; }
+.sub { color: var(--muted); margin: 0 0 14px; font-size: 15px; }
+.orb {
+  width: 130px; height: 130px; margin: 10px auto 18px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffffffaa, var(--c1) 45%, var(--c2));
+  box-shadow: 0 0 60px var(--c1), 0 0 140px var(--c2);
+  animation: breathe var(--speed) ease-in-out infinite alternate;
+}
+.search { display: flex; gap: 8px; }
+.search input {
+  flex: 1; min-width: 0; padding: 12px 16px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text); font-size: 16px; outline: none;
+}
+.search input:focus { border-color: var(--c1); }
+.mic {
+  background: var(--card); color: var(--text); border: 1px solid var(--line); padding: 10px 14px; font-size: 18px; line-height: 1;
+}
+.mic.listening { background: linear-gradient(90deg, var(--c1), var(--c2)); color: #14091f; border-color: transparent; animation: breathe .9s ease-in-out infinite alternate; }
+.mic[hidden] { display: none; }
+button, .btn {
+  background: linear-gradient(90deg, var(--c1), var(--c2)); color: #14091f; border: 0; border-radius: 999px;
+  padding: 11px 18px; font-weight: 700; font-size: 15px; cursor: pointer; text-decoration: none;
+}
+button:disabled { opacity: .6; cursor: wait; }
+.status { min-height: 22px; text-align: center; color: var(--c1); margin: 10px 0; font-size: 15px; }
+.now { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px; margin-top: 8px; }
+.now[hidden] { display: none; }
+.now-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 15px; margin-bottom: 10px; }
+.mood-pill { color: var(--muted); }
+.frame-wrap { position: relative; padding-top: 56.25%; border-radius: 12px; overflow: hidden; background: #000; }
+.frame-wrap iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.row a { color: var(--muted); font-size: 14px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip {
+  background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 600; font-size: 14px; padding: 7px 14px;
+}
+.chip[aria-pressed="true"] { background: linear-gradient(90deg, var(--c1), var(--c2)); color: #14091f; border-color: transparent; }
+.list { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+.song {
+  text-align: left; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 14px;
+  padding: 12px; display: flex; flex-direction: column; gap: 4px; font-weight: 400;
+}
+.song:hover, .song:focus-visible { border-color: var(--c1); outline: none; }
+.song-title { font-weight: 700; font-size: 15px; }
+.song-artist { color: var(--muted); font-size: 13px; }
+.tag { align-self: flex-start; margin-top: 4px; font-size: 12px; padding: 2px 9px; border-radius: 999px; background: rgba(255, 255, 255, .12); }
+.fine { color: var(--muted); font-size: 13px; margin: 22px 0 40px; line-height: 1.5; }
+.fine a { color: var(--muted); }
+:root { transition: --c1 1.5s ease, --c2 1.5s ease, --speed 1.5s ease; }
+@media (prefers-reduced-motion: reduce) {
+  .glow, .orb { animation: none; }
+  :root { transition: none; }
+}
+</style>
+</head>
+<body>
+<div class="glow" aria-hidden="true"></div>
+<main class="wrap">
+  <header>
+    <a class="back" href="/">&larr; Back to Aqua</a>
+    <h1>Vibe Room</h1>
+    <p class="sub">Tell Aqua a song. She finds it, plays it right here, and the light follows its mood.</p>
+  </header>
+  <div class="orb" aria-hidden="true"></div>
+
+  <form id="searchForm" class="search" autocomplete="off">
+    <input id="q" type="text" maxlength="120" placeholder="Type or say a song, e.g. Tum Hi Ho" aria-label="Song name">
+    <button id="mic" class="mic" type="button" aria-label="Speak a song" title="Speak a song">&#127908;</button>
+    <button id="go" type="submit">Play</button>
+  </form>
+  <p id="status" class="status" role="status" aria-live="polite"></p>
+
+  <section id="nowBox" class="now" hidden>
+    <div class="now-head">
+      <span>Now playing: <b id="nowTitle"></b></span>
+      <span class="mood-pill">Light: <b id="moodLabel">Idle</b></span>
+    </div>
+    <div class="frame-wrap">
+      <iframe id="frame" title="Now playing" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+    </div>
+    <div class="row">
+      <a id="link" href="#" target="_blank" rel="noopener">Open on YouTube</a>
+      <button id="stop" type="button">Stop</button>
+    </div>
+  </section>
+
+  <h2>Song list</h2>
+  <div class="chips" id="chips" role="group" aria-label="Filter by mood">
+    <button class="chip" type="button" data-mood="all" aria-pressed="true">All</button>
+    <button class="chip" type="button" data-mood="calm" aria-pressed="false">Calm</button>
+    <button class="chip" type="button" data-mood="happy" aria-pressed="false">Happy</button>
+    <button class="chip" type="button" data-mood="romantic" aria-pressed="false">Romantic</button>
+    <button class="chip" type="button" data-mood="sad" aria-pressed="false">Sad</button>
+    <button class="chip" type="button" data-mood="energetic" aria-pressed="false">Energetic</button>
+    <button class="chip" type="button" data-mood="focus" aria-pressed="false">Focus</button>
+  </div>
+  <div id="list" class="list" style="margin-top:12px"></div>
+
+  <p class="fine">Aqua picks the light from each song's mood. For songs she doesn't know, she guesses from the title. Some videos can't be played inside other sites. If that happens, use "Open on YouTube".</p>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var MOODS = {
+    idle:      {label: "Idle",      c1: "#7c3aed", c2: "#be185d", speed: "10s"},
+    calm:      {label: "Calm",      c1: "#2dd4bf", c2: "#1e3a8a", speed: "7s"},
+    happy:     {label: "Happy",     c1: "#fde047", c2: "#fb923c", speed: "3s"},
+    romantic:  {label: "Romantic",  c1: "#f472b6", c2: "#9d174d", speed: "5s"},
+    sad:       {label: "Sad",       c1: "#60a5fa", c2: "#312e81", speed: "9s"},
+    energetic: {label: "Energetic", c1: "#f43f5e", c2: "#a21caf", speed: "1.6s"},
+    focus:     {label: "Focus",     c1: "#86efac", c2: "#14532d", speed: "5s"}
+  };
+
+  var SONGS = [
+    {title: "Weightless", artist: "Marconi Union", mood: "calm"},
+    {title: "Clair de Lune", artist: "Debussy", mood: "calm"},
+    {title: "Tum Hi Ho", artist: "Arijit Singh", mood: "romantic"},
+    {title: "Kesariya", artist: "Arijit Singh", mood: "romantic"},
+    {title: "Perfect", artist: "Ed Sheeran", mood: "romantic"},
+    {title: "Happy", artist: "Pharrell Williams", mood: "happy"},
+    {title: "Blinding Lights", artist: "The Weeknd", mood: "energetic"},
+    {title: "Believer", artist: "Imagine Dragons", mood: "energetic"},
+    {title: "Chaleya", artist: "Arijit Singh", mood: "energetic"},
+    {title: "Someone Like You", artist: "Adele", mood: "sad"},
+    {title: "Bekhayali", artist: "Sachet Tandon", mood: "sad"},
+    {title: "Lofi hip hop study beats", artist: "", mood: "focus"}
+  ];
+
+  var LINES = {
+    start: ["Fine. Here it is. Don't get used to me doing this.", "Hmph. Found it. Don't make it weird."],
+    stop: ["Okay, quiet now. Happy?"],
+    empty: ["Tell me a song name first, baka."]
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function pick(list) { return list[Math.floor(Math.random() * list.length)]; }
+
+  var els = {
+    search: $("searchForm"), q: $("q"), go: $("go"), status: $("status"),
+    nowBox: $("nowBox"), nowTitle: $("nowTitle"), moodLabel: $("moodLabel"),
+    frame: $("frame"), link: $("link"), stop: $("stop"),
+    chips: $("chips"), list: $("list")
+  };
+  var currentFilter = "all";
+
+  function readCache() {
+    try { return JSON.parse(localStorage.getItem("aqua_vibe_ids") || "{}") || {}; }
+    catch (e) { return {}; }
+  }
+  function writeCache(c) {
+    try { localStorage.setItem("aqua_vibe_ids", JSON.stringify(c)); } catch (e) { /* private mode: fine */ }
+  }
+
+  function setMood(name) {
+    var key = MOODS[name] ? name : "idle";
+    var m = MOODS[key];
+    var root = document.documentElement.style;
+    root.setProperty("--c1", m.c1);
+    root.setProperty("--c2", m.c2);
+    root.setProperty("--speed", m.speed);
+    els.moodLabel.textContent = m.label;
+  }
+
+  function say(text) { els.status.textContent = text; }
+
+  function setBusy(on) {
+    els.go.disabled = on;
+    els.go.textContent = on ? "Finding..." : "Play";
+  }
+
+  function show(entry, mood, label) {
+    var useMood = (mood && MOODS[mood]) ? mood : entry.mood;
+    els.frame.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(entry.videoId) + "?autoplay=1&rel=0";
+    els.nowTitle.textContent = label || entry.title;
+    els.link.href = "https://www.youtube.com/watch?v=" + encodeURIComponent(entry.videoId);
+    els.nowBox.hidden = false;
+    document.body.classList.add("playing");
+    setMood(useMood);
+    say(pick(LINES.start));
+  }
+
+  function play(query, mood, label) {
+    var key = query.toLowerCase();
+    var cache = readCache();
+    if (cache[key]) { show(cache[key], mood, label); return; }
+
+    setBusy(true);
+    say("Finding it...");
+    fetch("/api/vibe", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({query: query, mood: mood || ""})
+    }).then(function (r) {
+      return r.json().catch(function () {
+        return {error: "Aqua got a strange reply. Try again in a moment."};
+      }).then(function (data) { return {ok: r.ok, data: data}; });
+    }).then(function (res) {
+      if (!res.ok) { say(res.data.error || "I can't find that one right now."); return; }
+      var entry = {videoId: res.data.videoId, title: res.data.title, mood: res.data.mood};
+      cache[key] = entry;
+      writeCache(cache);
+      show(entry, mood, label);
+    }).catch(function () {
+      say("I can't reach the song finder right now. Check your connection and try again.");
+    }).then(function () {
+      setBusy(false);
+    });
+  }
+
+  function stop() {
+    els.frame.src = "about:blank";
+    els.nowBox.hidden = true;
+    document.body.classList.remove("playing");
+    setMood("idle");
+    say(pick(LINES.stop));
+  }
+
+  function renderList() {
+    els.list.innerHTML = "";
+    SONGS.forEach(function (s) {
+      if (currentFilter !== "all" && s.mood !== currentFilter) return;
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "song";
+      var t = document.createElement("span");
+      t.className = "song-title";
+      t.textContent = s.title;
+      var a = document.createElement("span");
+      a.className = "song-artist";
+      a.textContent = s.artist || "Search";
+      var tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = MOODS[s.mood].label;
+      b.appendChild(t);
+      b.appendChild(a);
+      b.appendChild(tag);
+      b.addEventListener("click", function () {
+        var query = (s.artist ? s.artist + " " : "") + s.title;
+        play(query, s.mood, s.title + (s.artist ? " · " + s.artist : ""));
+      });
+      els.list.appendChild(b);
+    });
+  }
+
+  els.search.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var q = els.q.value.trim();
+    if (q.length < 2) { say(pick(LINES.empty)); return; }
+    play(q, "", "");
+  });
+
+  els.stop.addEventListener("click", stop);
+
+  els.chips.addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest("button[data-mood]") : null;
+    if (!btn) return;
+    currentFilter = btn.getAttribute("data-mood");
+    var chips = els.chips.querySelectorAll("button[data-mood]");
+    for (var i = 0; i < chips.length; i++) {
+      chips[i].setAttribute("aria-pressed", chips[i] === btn ? "true" : "false");
+    }
+    setMood(currentFilter === "all" ? "idle" : currentFilter);
+    renderList();
+  });
+
+  // ---- Voice: say a song name and Aqua plays it (uses the browser's built-in speech recognition) ----
+  function handleVoice(text) {
+    var t = text.toLowerCase().replace(/[.!?]+$/, "").trim();
+    if (/^(aqua\s+)?(stop|pause|quiet|silence)\b/.test(t)) { stop(); return; }
+    var q = text.replace(/^(aqua\s+)?(please\s+)?play\s+/i, "").replace(/\s+song$/i, "").trim();
+    if (q.length < 2) { say(pick(LINES.empty)); return; }
+    els.q.value = q;
+    play(q, "", "");
+  }
+
+  var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var mic = $("mic");
+  if (!SpeechRec) {
+    mic.hidden = true;
+  } else {
+    var rec = new SpeechRec();
+    rec.lang = "en-IN";
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    rec.continuous = false;
+    rec.onstart = function () {
+      mic.classList.add("listening");
+      say("Listening... say the song name.");
+    };
+    rec.onresult = function (e) {
+      var text = "";
+      var isFinal = false;
+      for (var i = e.resultIndex; i < e.results.length; i++) {
+        text += e.results[i][0].transcript;
+        if (e.results[i].isFinal) isFinal = true;
+      }
+      text = text.trim();
+      if (!text) return;
+      if (isFinal) {
+        handleVoice(text);
+      } else {
+        els.q.value = text;
+        say("Heard: " + text);
+      }
+    };
+    rec.onerror = function (e) {
+      var msgs = {
+        "not-allowed": "I need microphone permission. Allow it in your browser's site settings.",
+        "service-not-allowed": "I need microphone permission. Allow it in your browser's site settings.",
+        "no-speech": "I didn't hear anything. Tap the mic and try again.",
+        "audio-capture": "I can't find a microphone on this device.",
+        "network": "Voice needs an internet connection. You can type the song instead."
+      };
+      say(msgs[e.error] || "Voice didn't work this time. You can type the song instead.");
+    };
+    rec.onend = function () {
+      mic.classList.remove("listening");
+    };
+    mic.addEventListener("click", function () {
+      if (mic.classList.contains("listening")) { rec.stop(); return; }
+      try { rec.start(); }
+      catch (err) { say("Tap the mic again in a second."); }
+    });
+  }
+
+  setMood("idle");
+  renderList();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+@app.route("/vibe")
+def vibe_page():
+    return Response(VIBE_PAGE, mimetype="text/html")
+
+
+@app.route("/api/vibe", methods=["POST"])
+def vibe_api():
+    data = request.get_json(silent=True) or {}
+    query = str(data.get("query", "")).strip()[:120]
+    if len(query) < 2:
+        return jsonify({"error": "Tell me a song name first."}), 400
+    key = query.lower()
+    if key not in _VIBE_CACHE:
+        if not YOUTUBE_API_KEY or YOUTUBE_API_KEY.startswith("PASTE"):
+            return jsonify({"error": "The song finder isn't set up yet (the YouTube key is missing)."}), 503
+        found = youtube_top_video(query)
+        if not found:
+            return jsonify({"error": "I couldn't find that one. Try adding the artist's name."}), 404
+        video_id, title = found
+        if len(_VIBE_CACHE) > 300:
+            _VIBE_CACHE.clear()
+        _VIBE_CACHE[key] = {"videoId": video_id, "title": title}
+    entry = _VIBE_CACHE[key]
+    mood = str(data.get("mood", "")).lower()
+    if mood not in VIBE_MOODS:
+        mood = classify_mood(entry["title"])
+    return jsonify({"videoId": entry["videoId"], "title": entry["title"], "mood": mood})
 
 
 # ---- Sakura Catch: a small game page (no AI, no keys needed) ----
