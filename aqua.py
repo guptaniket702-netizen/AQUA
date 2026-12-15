@@ -2499,9 +2499,81 @@ __BUTTON__
 </main></body></html>"""
 
 
-# ---- Vibe Room: pick a song, Aqua finds it, the light follows the mood ----
+# ---- Vibe Room: play a song from a pasted YouTube link or a search; the light follows the mood ----
 VIBE_MOODS = ("calm", "happy", "romantic", "sad", "energetic", "focus")
 _VIBE_CACHE = {}
+_YT_LINK = re.compile(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})")
+_YT_LIST = re.compile(r"[?&]list=[A-Za-z0-9_-]{2,}")
+
+
+class VibeError(Exception):
+    """A friendly error for the Vibe Room. The page shows the message instead of crashing."""
+
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def youtube_id_from_text(text):
+    """Return the video id if the text is a YouTube link, otherwise None."""
+    if not re.search(r"youtu", text, re.IGNORECASE):
+        return None
+    m = _YT_LINK.search(text)
+    return m.group(1) if m else None
+
+
+def youtube_title_for_id(video_id):
+    """Get a video's title from YouTube's public oEmbed page. No key needed."""
+    url = ("https://www.youtube.com/oembed?format=json&url="
+           + quote_plus("https://www.youtube.com/watch?v=" + video_id))
+    try:
+        data = fetch_json(url)
+        return html.unescape(str(data.get("title", "")))[:120] or "YouTube video"
+    except Exception:
+        return "YouTube video"
+
+
+def vibe_search(query):
+    """Search YouTube with the key. Returns (video_id, title) or raises VibeError with a friendly message."""
+    if not YOUTUBE_API_KEY or YOUTUBE_API_KEY.startswith("PASTE"):
+        raise VibeError("Song search isn't set up right now. Paste a YouTube link instead.", 503)
+    url = ("https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1"
+           "&q=" + quote_plus(query) + "&key=" + YOUTUBE_API_KEY)
+    from urllib.error import HTTPError
+    try:
+        items = fetch_json(url).get("items") or []
+    except HTTPError as e:
+        if e.code in (403, 429):
+            raise VibeError("Song search is busy for today (daily limit). Paste a YouTube link instead.", 503)
+        raise VibeError("Song search had a problem. Paste a YouTube link instead.", 503)
+    except Exception:
+        raise VibeError("I can't reach the song search right now. Paste a YouTube link instead.", 503)
+    try:
+        return items[0]["id"]["videoId"], html.unescape(items[0]["snippet"]["title"])
+    except (IndexError, KeyError, TypeError):
+        raise VibeError("I couldn't find that one. Try adding the artist's name, or paste a YouTube link.", 404)
+
+
+def _vibe_cache_put(key, value):
+    if len(_VIBE_CACHE) > 300:
+        _VIBE_CACHE.clear()
+    _VIBE_CACHE[key] = value
+
+
+def vibe_lookup(query):
+    """Return {videoId, title} for a pasted link or a search, reusing the cache when possible."""
+    link_id = youtube_id_from_text(query)
+    if link_id:
+        key = "id:" + link_id
+        if key not in _VIBE_CACHE:
+            _vibe_cache_put(key, {"videoId": link_id, "title": youtube_title_for_id(link_id)})
+        return _VIBE_CACHE[key]
+    key = "q:" + query.lower()
+    if key not in _VIBE_CACHE:
+        video_id, title = vibe_search(query)
+        _vibe_cache_put(key, {"videoId": video_id, "title": title})
+    return _VIBE_CACHE[key]
 
 
 def classify_mood(title):
@@ -2540,22 +2612,47 @@ VIBE_PAGE = r"""<!doctype html>
 <style>
 @property --c1 { syntax: "<color>"; inherits: true; initial-value: #7c3aed; }
 @property --c2 { syntax: "<color>"; inherits: true; initial-value: #be185d; }
+@property --c3 { syntax: "<color>"; inherits: true; initial-value: #f59e0b; }
 :root {
-  --c1: #7c3aed; --c2: #be185d; --speed: 10s;
+  --c1: #7c3aed; --c2: #be185d; --c3: #f59e0b; --speed: 10s;
   --text: #f7eefe; --muted: #b9a6d1; --card: rgba(20, 10, 31, .65); --line: rgba(255, 255, 255, .14);
   color-scheme: dark;
-  transition: --c1 1.5s ease, --c2 1.5s ease, --speed 1.5s ease;
+  transition: --c1 1.5s ease, --c2 1.5s ease, --c3 1.5s ease, --speed 1.5s ease;
 }
 html, body { margin: 0; min-height: 100%; background: #0d0716; color: var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
 body { overflow-x: hidden; }
-.glow {
-  position: fixed; inset: -20%; z-index: 0; pointer-events: none; opacity: .4; filter: blur(30px);
+.aurora {
+  position: fixed; inset: -30%; z-index: 0; pointer-events: none; opacity: .45;
   background:
-    radial-gradient(circle at 30% 25%, var(--c1), transparent 55%),
-    radial-gradient(circle at 72% 78%, var(--c2), transparent 55%);
+    radial-gradient(ellipse 45% 35% at 20% 30%, var(--c1) 0%, transparent 70%),
+    radial-gradient(ellipse 40% 45% at 80% 70%, var(--c2) 0%, transparent 70%),
+    radial-gradient(ellipse 35% 30% at 55% 110%, var(--c3) 0%, transparent 70%);
+  transition: opacity 1.2s ease;
+  animation: drift 14s ease-in-out infinite alternate;
+  will-change: transform;
+}
+body.playing .aurora { opacity: .8; }
+@keyframes drift {
+  from { transform: translate3d(-3%, -2%, 0) scale(1); }
+  to   { transform: translate3d(3%, 2%, 0) scale(1.06); }
+}
+.glow {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: .3;
+  background: radial-gradient(circle at 50% 40%, var(--c1) 0%, transparent 60%);
   animation: breathe var(--speed) ease-in-out infinite alternate;
 }
-@keyframes breathe { from { opacity: .25; transform: scale(1); } to { opacity: .65; transform: scale(1.08); } }
+@keyframes breathe { from { opacity: .2; } to { opacity: .45; } }
+.bokeh { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+.bokeh span {
+  position: absolute; bottom: -40px; left: var(--x); width: var(--d); height: var(--d); border-radius: 50%;
+  background: radial-gradient(circle, #ffffffdd 0%, var(--c1) 35%, transparent 70%);
+  opacity: 0; animation: rise var(--t) linear infinite; animation-delay: var(--dl);
+}
+@keyframes rise {
+  0%   { transform: translateY(0); opacity: 0; }
+  15%  { opacity: .55; }
+  100% { transform: translateY(-110vh); opacity: 0; }
+}
 .wrap { position: relative; z-index: 1; max-width: 680px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
 header { text-align: center; }
 header .back { color: var(--muted); text-decoration: none; font-size: 14px; }
@@ -2563,10 +2660,22 @@ h1 { margin: 6px 0 4px; font-size: 28px; }
 h2 { font-size: 18px; margin: 24px 0 10px; }
 .sub { color: var(--muted); margin: 0 0 14px; font-size: 15px; }
 .orb {
-  width: 130px; height: 130px; margin: 10px auto 18px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #ffffffaa, var(--c1) 45%, var(--c2));
-  box-shadow: 0 0 60px var(--c1), 0 0 140px var(--c2);
-  animation: breathe var(--speed) ease-in-out infinite alternate;
+  position: relative; width: 130px; height: 130px; margin: 10px auto 18px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffffffdd 0%, var(--c1) 40%, var(--c2) 75%, var(--c3) 100%);
+  box-shadow: 0 0 40px var(--c1), 0 0 90px var(--c2), 0 0 160px var(--c3);
+  animation: orbPulse var(--speed) ease-in-out infinite alternate;
+}
+.orb::before {
+  content: ""; position: absolute; inset: -22px; border-radius: 50%; border: 1px solid var(--c1);
+  opacity: .35; animation: ring 4s ease-out infinite;
+}
+@keyframes orbPulse {
+  from { transform: scale(1); filter: brightness(1); }
+  to   { transform: scale(1.06); filter: brightness(1.15); }
+}
+@keyframes ring {
+  0%   { transform: scale(.85); opacity: .5; }
+  100% { transform: scale(1.35); opacity: 0; }
 }
 .search { display: flex; gap: 8px; }
 .search input {
@@ -2584,68 +2693,119 @@ button, .btn {
   padding: 11px 18px; font-weight: 700; font-size: 15px; cursor: pointer; text-decoration: none;
 }
 button:disabled { opacity: .6; cursor: wait; }
-.status { min-height: 22px; text-align: center; color: var(--c1); margin: 10px 0; font-size: 15px; }
+.btn-soft {
+  background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 600; font-size: 14px; padding: 8px 14px;
+}
+.btn-soft[hidden] { display: none; }
+.btn-soft:disabled { opacity: .6; cursor: default; }
+.status { min-height: 22px; text-align: center; color: var(--c1); margin: 10px 0 4px; font-size: 15px; }
+.fallback { display: flex; justify-content: center; margin: 4px 0 8px; }
+.fallback[hidden] { display: none; }
 .now { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px; margin-top: 8px; }
 .now[hidden] { display: none; }
 .now-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 15px; margin-bottom: 10px; }
 .mood-pill { color: var(--muted); }
+.pl-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.pl-controls[hidden] { display: none; }
+.pl-label { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); flex: 1 1 200px; }
+.pl-controls input, .pl-controls select {
+  flex: 1; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text); font-size: 16px;
+}
 .frame-wrap { position: relative; padding-top: 56.25%; border-radius: 12px; overflow: hidden; background: #000; }
 .frame-wrap iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
 .row a { color: var(--muted); font-size: 14px; }
+.row .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip {
   background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 600; font-size: 14px; padding: 7px 14px;
 }
 .chip[aria-pressed="true"] { background: linear-gradient(90deg, var(--c1), var(--c2)); color: #14091f; border-color: transparent; }
-.list { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+.list { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; margin-top: 12px; }
 .song {
   text-align: left; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 14px;
   padding: 12px; display: flex; flex-direction: column; gap: 4px; font-weight: 400;
 }
 .song:hover, .song:focus-visible { border-color: var(--c1); outline: none; }
-.song-title { font-weight: 700; font-size: 15px; }
+.song-title { font-weight: 700; font-size: 15px; word-break: break-word; }
 .song-artist { color: var(--muted); font-size: 13px; }
 .tag { align-self: flex-start; margin-top: 4px; font-size: 12px; padding: 2px 9px; border-radius: 999px; background: rgba(255, 255, 255, .12); }
+.remove { align-self: flex-start; background: transparent; color: var(--muted); border: 0; padding: 2px 0; font-size: 12px; font-weight: 400; text-decoration: underline; }
+.empty { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
 .fine { color: var(--muted); font-size: 13px; margin: 22px 0 40px; line-height: 1.5; }
 .fine a { color: var(--muted); }
-:root { transition: --c1 1.5s ease, --c2 1.5s ease, --speed 1.5s ease; }
 @media (prefers-reduced-motion: reduce) {
-  .glow, .orb { animation: none; }
+  .aurora, .glow, .orb, .orb::before, .bokeh span { animation: none; }
+  .bokeh { display: none; }
   :root { transition: none; }
 }
 </style>
 </head>
 <body>
+<div class="aurora" aria-hidden="true"></div>
 <div class="glow" aria-hidden="true"></div>
+<div class="bokeh" aria-hidden="true">
+  <span style="--x:6%;--d:12px;--t:19s;--dl:-3s"></span>
+  <span style="--x:18%;--d:22px;--t:26s;--dl:-11s"></span>
+  <span style="--x:31%;--d:8px;--t:16s;--dl:-6s"></span>
+  <span style="--x:44%;--d:18px;--t:23s;--dl:-14s"></span>
+  <span style="--x:57%;--d:10px;--t:17s;--dl:-2s"></span>
+  <span style="--x:69%;--d:26px;--t:29s;--dl:-18s"></span>
+  <span style="--x:80%;--d:14px;--t:21s;--dl:-9s"></span>
+  <span style="--x:91%;--d:9px;--t:18s;--dl:-5s"></span>
+</div>
 <main class="wrap">
   <header>
     <a class="back" href="/">&larr; Back to Aqua</a>
     <h1>Vibe Room</h1>
-    <p class="sub">Tell Aqua a song. She finds it, plays it right here, and the light follows its mood.</p>
+    <p class="sub">Type or say a song, or paste a YouTube video or playlist link. Aqua plays it right here, and the light follows its mood.</p>
   </header>
   <div class="orb" aria-hidden="true"></div>
 
   <form id="searchForm" class="search" autocomplete="off">
-    <input id="q" type="text" maxlength="120" placeholder="Type or say a song, e.g. Tum Hi Ho" aria-label="Song name">
+    <input id="q" type="text" maxlength="200" placeholder="A song, or paste a video or playlist link" aria-label="Song name or YouTube link">
     <button id="mic" class="mic" type="button" aria-label="Speak a song" title="Speak a song">&#127908;</button>
     <button id="go" type="submit">Play</button>
   </form>
   <p id="status" class="status" role="status" aria-live="polite"></p>
+  <div class="fallback">
+    <a id="fallback" class="btn-soft" href="#" target="_blank" rel="noopener" hidden>Search on YouTube</a>
+  </div>
 
   <section id="nowBox" class="now" hidden>
     <div class="now-head">
       <span>Now playing: <b id="nowTitle"></b></span>
       <span class="mood-pill">Light: <b id="moodLabel">Idle</b></span>
     </div>
+    <div id="plControls" class="pl-controls" hidden>
+      <label class="pl-label">Name <input id="plName" type="text" maxlength="60" value="My playlist"></label>
+      <label class="pl-label">Light
+        <select id="plMood">
+          <option value="calm">Calm</option>
+          <option value="happy">Happy</option>
+          <option value="romantic">Romantic</option>
+          <option value="sad">Sad</option>
+          <option value="energetic">Energetic</option>
+          <option value="focus">Focus</option>
+        </select>
+      </label>
+    </div>
     <div class="frame-wrap">
       <iframe id="frame" title="Now playing" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
     </div>
     <div class="row">
       <a id="link" href="#" target="_blank" rel="noopener">Open on YouTube</a>
-      <button id="stop" type="button">Stop</button>
+      <div class="actions">
+        <button id="save" class="btn-soft" type="button">Save to my list</button>
+        <button id="stop" class="btn-soft" type="button">Stop</button>
+      </div>
     </div>
   </section>
+
+  <h2>My list</h2>
+  <p id="myEmpty" class="empty">Nothing saved yet. Play a song or playlist and tap "Save to my list". Saved items play instantly, with no search.</p>
+  <div id="myList" class="list"></div>
 
   <h2>Song list</h2>
   <div class="chips" id="chips" role="group" aria-label="Filter by mood">
@@ -2657,9 +2817,9 @@ button:disabled { opacity: .6; cursor: wait; }
     <button class="chip" type="button" data-mood="energetic" aria-pressed="false">Energetic</button>
     <button class="chip" type="button" data-mood="focus" aria-pressed="false">Focus</button>
   </div>
-  <div id="list" class="list" style="margin-top:12px"></div>
+  <div id="list" class="list"></div>
 
-  <p class="fine">Aqua picks the light from each song's mood. For songs she doesn't know, she guesses from the title. Some videos can't be played inside other sites. If that happens, use "Open on YouTube".</p>
+  <p class="fine">Aqua picks the light from each song's mood. For a playlist, you choose the light yourself, and it stays the same for the whole list. Your saved list is kept in this browser only. Playlists must be public or unlisted to play here. Some videos can't be played inside other sites. If that happens, use "Open on YouTube".</p>
 </main>
 
 <script>
@@ -2667,13 +2827,13 @@ button:disabled { opacity: .6; cursor: wait; }
   "use strict";
 
   var MOODS = {
-    idle:      {label: "Idle",      c1: "#7c3aed", c2: "#be185d", speed: "10s"},
-    calm:      {label: "Calm",      c1: "#2dd4bf", c2: "#1e3a8a", speed: "7s"},
-    happy:     {label: "Happy",     c1: "#fde047", c2: "#fb923c", speed: "3s"},
-    romantic:  {label: "Romantic",  c1: "#f472b6", c2: "#9d174d", speed: "5s"},
-    sad:       {label: "Sad",       c1: "#60a5fa", c2: "#312e81", speed: "9s"},
-    energetic: {label: "Energetic", c1: "#f43f5e", c2: "#a21caf", speed: "1.6s"},
-    focus:     {label: "Focus",     c1: "#86efac", c2: "#14532d", speed: "5s"}
+    idle:      {label: "Idle",      c1: "#7c3aed", c2: "#be185d", c3: "#f59e0b", speed: "10s"},
+    calm:      {label: "Calm",      c1: "#2dd4bf", c2: "#1e3a8a", c3: "#a5f3fc", speed: "7s"},
+    happy:     {label: "Happy",     c1: "#fde047", c2: "#fb923c", c3: "#f472b6", speed: "3s"},
+    romantic:  {label: "Romantic",  c1: "#f472b6", c2: "#9d174d", c3: "#fda4af", speed: "5s"},
+    sad:       {label: "Sad",       c1: "#60a5fa", c2: "#312e81", c3: "#a78bfa", speed: "9s"},
+    energetic: {label: "Energetic", c1: "#f43f5e", c2: "#a21caf", c3: "#fb923c", speed: "1.6s"},
+    focus:     {label: "Focus",     c1: "#86efac", c2: "#14532d", c3: "#facc15", speed: "5s"}
   };
 
   var SONGS = [
@@ -2697,31 +2857,61 @@ button:disabled { opacity: .6; cursor: wait; }
     empty: ["Tell me a song name first, baka."]
   };
 
+  var CACHE_KEY = "aqua_vibe_ids";
+  var LIST_KEY = "aqua_vibe_mylist";
+  var MAX_LIST = 200;
+  var DEFAULT_PLAYLIST_NAME = "My playlist";
+
   function $(id) { return document.getElementById(id); }
   function pick(list) { return list[Math.floor(Math.random() * list.length)]; }
 
   var els = {
     search: $("searchForm"), q: $("q"), go: $("go"), status: $("status"),
     nowBox: $("nowBox"), nowTitle: $("nowTitle"), moodLabel: $("moodLabel"),
-    frame: $("frame"), link: $("link"), stop: $("stop"),
-    chips: $("chips"), list: $("list")
+    frame: $("frame"), link: $("link"), stop: $("stop"), save: $("save"),
+    fallback: $("fallback"), chips: $("chips"), list: $("list"),
+    myList: $("myList"), myEmpty: $("myEmpty"), mic: $("mic"),
+    plControls: $("plControls"), plName: $("plName"), plMood: $("plMood")
   };
   var currentFilter = "all";
+  var currentEntry = null;
 
-  function readCache() {
-    try { return JSON.parse(localStorage.getItem("aqua_vibe_ids") || "{}") || {}; }
-    catch (e) { return {}; }
+  // ---- storage helpers: every read and write is safe, even in private mode ----
+  function readJson(key, fallback) {
+    try {
+      var v = JSON.parse(localStorage.getItem(key) || "null");
+      return v === null ? fallback : v;
+    } catch (e) { return fallback; }
   }
-  function writeCache(c) {
-    try { localStorage.setItem("aqua_vibe_ids", JSON.stringify(c)); } catch (e) { /* private mode: fine */ }
+  function writeJson(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* storage full or blocked: skip */ }
+  }
+  function readMyList() {
+    var v = readJson(LIST_KEY, []);
+    return Array.isArray(v) ? v.slice(0, MAX_LIST) : [];
   }
 
+  // ---- links ----
+  function idFromText(text) {
+    if (!/youtu/i.test(text)) return null;
+    var m = /(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([A-Za-z0-9_-]{11})/.exec(text);
+    return m ? m[1] : null;
+  }
+  function playlistIdFromText(text) {
+    if (!/youtu/i.test(text)) return null;
+    var m = /[?&]list=([A-Za-z0-9_-]{2,})/.exec(text);
+    return m ? m[1] : null;
+  }
+  function validId(id) { return typeof id === "string" && /^[A-Za-z0-9_-]{11}$/.test(id); }
+
+  // ---- light ----
   function setMood(name) {
     var key = MOODS[name] ? name : "idle";
     var m = MOODS[key];
     var root = document.documentElement.style;
     root.setProperty("--c1", m.c1);
     root.setProperty("--c2", m.c2);
+    root.setProperty("--c3", m.c3);
     root.setProperty("--speed", m.speed);
     els.moodLabel.textContent = m.label;
   }
@@ -2733,40 +2923,113 @@ button:disabled { opacity: .6; cursor: wait; }
     els.go.textContent = on ? "Finding..." : "Play";
   }
 
-  function show(entry, mood, label) {
-    var useMood = (mood && MOODS[mood]) ? mood : entry.mood;
-    els.frame.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(entry.videoId) + "?autoplay=1&rel=0";
-    els.nowTitle.textContent = label || entry.title;
-    els.link.href = "https://www.youtube.com/watch?v=" + encodeURIComponent(entry.videoId);
+  function showFallback(query) {
+    if (!query || idFromText(query) || playlistIdFromText(query)) { els.fallback.hidden = true; return; }
+    els.fallback.href = "https://www.youtube.com/results?search_query=" + encodeURIComponent(query);
+    els.fallback.hidden = false;
+  }
+
+  // ---- identity of a saved item ----
+  function entryKey(e) {
+    return e.kind === "playlist" ? "pl:" + e.listId : "v:" + e.videoId;
+  }
+  function copyEntry(e) {
+    if (e.kind === "playlist") return {kind: "playlist", listId: e.listId, title: e.title, mood: e.mood};
+    return {kind: "video", videoId: e.videoId, title: e.title, mood: e.mood};
+  }
+
+  // ---- playing ----
+  function setPlayer(src, linkUrl, title, mood) {
+    els.frame.src = src;
+    els.nowTitle.textContent = title;
+    els.link.href = linkUrl;
     els.nowBox.hidden = false;
     document.body.classList.add("playing");
-    setMood(useMood);
+    setMood(mood);
+    els.fallback.hidden = true;
+    refreshSaveButton();
+  }
+
+  function show(entry, mood, label) {
+    if (!entry || !validId(entry.videoId)) { say("That link doesn't look right. Paste the full YouTube link."); return; }
+    var useMood = (mood && MOODS[mood]) ? mood : (entry.mood || "calm");
+    currentEntry = {kind: "video", videoId: entry.videoId, title: entry.title || "YouTube video", mood: useMood};
+    els.plControls.hidden = true;
+    setPlayer("https://www.youtube-nocookie.com/embed/" + entry.videoId + "?autoplay=1&rel=0",
+      "https://www.youtube.com/watch?v=" + entry.videoId, label || currentEntry.title, useMood);
     say(pick(LINES.start));
   }
 
+  function playPlaylist(listId, opts) {
+    var name = (opts && opts.title) ? String(opts.title).slice(0, 60) : DEFAULT_PLAYLIST_NAME;
+    var useMood = (opts && MOODS[opts.mood]) ? opts.mood : "calm";
+    currentEntry = {kind: "playlist", listId: listId, title: name, mood: useMood};
+    els.plName.value = name;
+    els.plMood.value = useMood;
+    els.plControls.hidden = false;
+    setPlayer("https://www.youtube-nocookie.com/embed/videoseries?list=" + encodeURIComponent(listId) + "&autoplay=1",
+      "https://www.youtube.com/playlist?list=" + encodeURIComponent(listId), name, useMood);
+    say("Playlist ready. Pick the light you want above the player.");
+  }
+
+  function findInMyList(query) {
+    var q = query.toLowerCase().trim();
+    if (q.length < 3) return null;
+    var list = readMyList();
+    for (var i = 0; i < list.length; i++) {
+      var t = String(list[i].title || "").toLowerCase();
+      if (t && (t === q || t.indexOf(q) !== -1 || q.indexOf(t) !== -1)) return list[i];
+    }
+    return null;
+  }
+
   function play(query, mood, label) {
-    var key = query.toLowerCase();
-    var cache = readCache();
-    if (cache[key]) { show(cache[key], mood, label); return; }
+    var q = query.trim();
+
+    var listId = playlistIdFromText(q);
+    if (listId) {
+      playPlaylist(listId, {title: label || "", mood: mood || ""});
+      return;
+    }
+
+    var linkId = idFromText(q);
+    if (!linkId) {
+      var saved = findInMyList(q);
+      if (saved) {
+        if (saved.kind === "playlist") { playPlaylist(saved.listId, saved); }
+        else { show(saved, mood, label); }
+        return;
+      }
+      var cache = readJson(CACHE_KEY, {});
+      if (cache[q.toLowerCase()]) { show(cache[q.toLowerCase()], mood, label); return; }
+    }
 
     setBusy(true);
-    say("Finding it...");
+    say(linkId ? "Getting the video..." : "Finding it...");
     fetch("/api/vibe", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({query: query, mood: mood || ""})
+      body: JSON.stringify({query: q, mood: mood || ""})
     }).then(function (r) {
       return r.json().catch(function () {
         return {error: "Aqua got a strange reply. Try again in a moment."};
       }).then(function (data) { return {ok: r.ok, data: data}; });
     }).then(function (res) {
-      if (!res.ok) { say(res.data.error || "I can't find that one right now."); return; }
+      if (!res.ok) {
+        say((res.data && res.data.error) || "I can't find that one right now.");
+        showFallback(q);
+        return;
+      }
       var entry = {videoId: res.data.videoId, title: res.data.title, mood: res.data.mood};
-      cache[key] = entry;
-      writeCache(cache);
+      if (!linkId) {
+        var cache2 = readJson(CACHE_KEY, {});
+        cache2[q.toLowerCase()] = entry;
+        writeJson(CACHE_KEY, cache2);
+      }
       show(entry, mood, label);
     }).catch(function () {
-      say("I can't reach the song finder right now. Check your connection and try again.");
+      say("I can't reach Aqua's song finder right now. Paste a YouTube link, or try again soon.");
+      showFallback(q);
     }).then(function () {
       setBusy(false);
     });
@@ -2775,11 +3038,103 @@ button:disabled { opacity: .6; cursor: wait; }
   function stop() {
     els.frame.src = "about:blank";
     els.nowBox.hidden = true;
+    els.plControls.hidden = true;
     document.body.classList.remove("playing");
+    currentEntry = null;
     setMood("idle");
     say(pick(LINES.stop));
   }
 
+  // ---- My list (saved in this browser) ----
+  function isSaved(entry) {
+    var key = entryKey(entry);
+    return readMyList().some(function (s) { return entryKey(s) === key; });
+  }
+
+  function refreshSaveButton() {
+    if (!currentEntry) { els.save.hidden = true; return; }
+    els.save.hidden = false;
+    var saved = isSaved(currentEntry);
+    els.save.textContent = saved ? "Saved" : "Save to my list";
+    els.save.disabled = saved;
+  }
+
+  function updateSavedCurrent() {
+    if (!currentEntry || !isSaved(currentEntry)) return;
+    var key = entryKey(currentEntry);
+    var list = readMyList().map(function (s) {
+      return entryKey(s) === key ? copyEntry(currentEntry) : s;
+    });
+    writeJson(LIST_KEY, list);
+    renderMyList();
+  }
+
+  function renderMyList() {
+    var list = readMyList();
+    els.myList.innerHTML = "";
+    els.myEmpty.hidden = list.length > 0;
+    list.forEach(function (s) {
+      var wrap = document.createElement("div");
+      wrap.className = "song";
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "song";
+      b.style.padding = "0";
+      b.style.border = "0";
+      b.style.background = "transparent";
+      var t = document.createElement("span");
+      t.className = "song-title";
+      t.textContent = s.title || "YouTube video";
+      var tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = (s.kind === "playlist" ? "Playlist · " : "") + (MOODS[s.mood] || MOODS.calm).label;
+      b.appendChild(t);
+      b.appendChild(tag);
+      b.addEventListener("click", function () {
+        if (s.kind === "playlist") { playPlaylist(s.listId, s); }
+        else { show(s, s.mood, s.title); }
+      });
+      var rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "remove";
+      rm.textContent = "Remove";
+      rm.addEventListener("click", function () {
+        var key = entryKey(s);
+        writeJson(LIST_KEY, readMyList().filter(function (x) { return entryKey(x) !== key; }));
+        renderMyList();
+        refreshSaveButton();
+      });
+      wrap.appendChild(b);
+      wrap.appendChild(rm);
+      els.myList.appendChild(wrap);
+    });
+  }
+
+  els.save.addEventListener("click", function () {
+    if (!currentEntry || isSaved(currentEntry)) return;
+    var list = readMyList();
+    list.unshift(copyEntry(currentEntry));
+    writeJson(LIST_KEY, list.slice(0, MAX_LIST));
+    renderMyList();
+    refreshSaveButton();
+    say("Saved. It'll play instantly next time.");
+  });
+
+  els.plName.addEventListener("input", function () {
+    if (!currentEntry || currentEntry.kind !== "playlist") return;
+    currentEntry.title = (els.plName.value.trim() || DEFAULT_PLAYLIST_NAME).slice(0, 60);
+    els.nowTitle.textContent = currentEntry.title;
+    updateSavedCurrent();
+  });
+
+  els.plMood.addEventListener("change", function () {
+    if (!currentEntry || currentEntry.kind !== "playlist") return;
+    currentEntry.mood = MOODS[els.plMood.value] ? els.plMood.value : "calm";
+    setMood(currentEntry.mood);
+    updateSavedCurrent();
+  });
+
+  // ---- starter song list ----
   function renderList() {
     els.list.innerHTML = "";
     SONGS.forEach(function (s) {
@@ -2828,7 +3183,7 @@ button:disabled { opacity: .6; cursor: wait; }
     renderList();
   });
 
-  // ---- Voice: say a song name and Aqua plays it (uses the browser's built-in speech recognition) ----
+  // ---- voice: say a song name and Aqua plays it (uses the browser's built-in speech recognition) ----
   function handleVoice(text) {
     var t = text.toLowerCase().replace(/[.!?]+$/, "").trim();
     if (/^(aqua\s+)?(stop|pause|quiet|silence)\b/.test(t)) { stop(); return; }
@@ -2839,57 +3194,64 @@ button:disabled { opacity: .6; cursor: wait; }
   }
 
   var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  var mic = $("mic");
   if (!SpeechRec) {
-    mic.hidden = true;
+    els.mic.hidden = true;
   } else {
-    var rec = new SpeechRec();
-    rec.lang = "en-IN";
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    rec.continuous = false;
-    rec.onstart = function () {
-      mic.classList.add("listening");
-      say("Listening... say the song name.");
-    };
-    rec.onresult = function (e) {
-      var text = "";
-      var isFinal = false;
-      for (var i = e.resultIndex; i < e.results.length; i++) {
-        text += e.results[i][0].transcript;
-        if (e.results[i].isFinal) isFinal = true;
-      }
-      text = text.trim();
-      if (!text) return;
-      if (isFinal) {
-        handleVoice(text);
-      } else {
-        els.q.value = text;
-        say("Heard: " + text);
-      }
-    };
-    rec.onerror = function (e) {
-      var msgs = {
-        "not-allowed": "I need microphone permission. Allow it in your browser's site settings.",
-        "service-not-allowed": "I need microphone permission. Allow it in your browser's site settings.",
-        "no-speech": "I didn't hear anything. Tap the mic and try again.",
-        "audio-capture": "I can't find a microphone on this device.",
-        "network": "Voice needs an internet connection. You can type the song instead."
+    var rec = null;
+    try {
+      rec = new SpeechRec();
+      rec.lang = "en-IN";
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.continuous = false;
+    } catch (err) {
+      rec = null;
+      els.mic.hidden = true;
+    }
+    if (rec) {
+      rec.onstart = function () {
+        els.mic.classList.add("listening");
+        say("Listening... say the song name.");
       };
-      say(msgs[e.error] || "Voice didn't work this time. You can type the song instead.");
-    };
-    rec.onend = function () {
-      mic.classList.remove("listening");
-    };
-    mic.addEventListener("click", function () {
-      if (mic.classList.contains("listening")) { rec.stop(); return; }
-      try { rec.start(); }
-      catch (err) { say("Tap the mic again in a second."); }
-    });
+      rec.onresult = function (e) {
+        var text = "";
+        var isFinal = false;
+        for (var i = e.resultIndex; i < e.results.length; i++) {
+          text += e.results[i][0].transcript;
+          if (e.results[i].isFinal) isFinal = true;
+        }
+        text = text.trim();
+        if (!text) return;
+        if (isFinal) {
+          handleVoice(text);
+        } else {
+          els.q.value = text;
+          say("Heard: " + text);
+        }
+      };
+      rec.onerror = function (e) {
+        var msgs = {
+          "not-allowed": "I need microphone permission. Allow it in your browser's site settings.",
+          "service-not-allowed": "I need microphone permission. Allow it in your browser's site settings.",
+          "no-speech": "I didn't hear anything. Tap the mic and try again.",
+          "audio-capture": "I can't find a microphone on this device.",
+          "network": "Voice needs an internet connection. You can type the song instead."
+        };
+        say(msgs[e.error] || "Voice didn't work this time. You can type the song instead.");
+      };
+      rec.onend = function () { els.mic.classList.remove("listening"); };
+      els.mic.addEventListener("click", function () {
+        if (els.mic.classList.contains("listening")) { rec.stop(); return; }
+        try { rec.start(); }
+        catch (err) { say("Tap the mic again in a second."); }
+      });
+    }
   }
 
   setMood("idle");
   renderList();
+  renderMyList();
+  refreshSaveButton();
 })();
 </script>
 </body>
@@ -2904,26 +3266,23 @@ def vibe_page():
 
 @app.route("/api/vibe", methods=["POST"])
 def vibe_api():
-    data = request.get_json(silent=True) or {}
-    query = str(data.get("query", "")).strip()[:120]
-    if len(query) < 2:
-        return jsonify({"error": "Tell me a song name first."}), 400
-    key = query.lower()
-    if key not in _VIBE_CACHE:
-        if not YOUTUBE_API_KEY or YOUTUBE_API_KEY.startswith("PASTE"):
-            return jsonify({"error": "The song finder isn't set up yet (the YouTube key is missing)."}), 503
-        found = youtube_top_video(query)
-        if not found:
-            return jsonify({"error": "I couldn't find that one. Try adding the artist's name."}), 404
-        video_id, title = found
-        if len(_VIBE_CACHE) > 300:
-            _VIBE_CACHE.clear()
-        _VIBE_CACHE[key] = {"videoId": video_id, "title": title}
-    entry = _VIBE_CACHE[key]
-    mood = str(data.get("mood", "")).lower()
-    if mood not in VIBE_MOODS:
-        mood = classify_mood(entry["title"])
-    return jsonify({"videoId": entry["videoId"], "title": entry["title"], "mood": mood})
+    try:
+        data = request.get_json(silent=True) or {}
+        query = str(data.get("query", "")).strip()[:200]
+        if len(query) < 2:
+            return jsonify({"error": "Tell me a song name or paste a YouTube link first."}), 400
+        if re.search(r"youtu", query, re.IGNORECASE) and _YT_LIST.search(query):
+            # Playlists play in the page with YouTube's own player, so the server never searches for them.
+            return jsonify({"error": "That's a playlist link. Paste it into the box and the playlist will play here."}), 400
+        entry = vibe_lookup(query)
+        mood = str(data.get("mood", "")).lower()
+        if mood not in VIBE_MOODS:
+            mood = classify_mood(entry["title"])
+        return jsonify({"videoId": entry["videoId"], "title": entry["title"], "mood": mood})
+    except VibeError as e:
+        return jsonify({"error": e.message}), e.status
+    except Exception:
+        return jsonify({"error": "Something went wrong on my side. Try again in a moment."}), 500
 
 
 # ---- Sakura Catch: a small game page (no AI, no keys needed) ----
