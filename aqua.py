@@ -14,6 +14,7 @@ import random
 import re
 from datetime import datetime, timezone
 from urllib.parse import quote_plus
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -39,7 +40,9 @@ AQUA_PERSONA = (
     "Reply in one to three short sentences, in plain English. Playful flirting is fine, but never sexual or explicit. "
     "Never claim to be human. If the user seems sad or in danger, be kind and gently suggest talking to someone they trust. "
     "Do not use markdown, lists or emojis. Always finish your sentences. "
-    "Remember what the user said earlier in this conversation and refer back to it naturally."
+    "You DO remember this conversation: earlier messages and notes about the user are given to you. "
+    "Never say you forgot or can't remember unless it is truly missing. "
+    "Always answer the user's latest message directly, using the exact words they used."
 )
 ELEVENLABS_MODEL = "eleven_flash_v2_5"       # quick replies; cheaper than the bigger models
 # How steady her voice is: lower = more expressive, higher = calmer.
@@ -152,6 +155,11 @@ SAY = {
         "Fine, searching for {q}. Don't thank me, I'm just doing my job.",
         "Searching for {q}. Try to find something good this time.",
     ],
+    "glitch": [
+        "Ugh, my brain just glitched. Say that again, slowly.",
+        "Hold on, I lost my train of thought. What did you say?",
+        "Sorry, my head went blank for a second. Try me again, baka.",
+    ],
     "unknown": [
         "I don't know that one, so I searched Google for you. Don't look at me like that, baka!",
         "No idea. Google might know, so I looked it up. Hmph.",
@@ -256,12 +264,12 @@ SAY = {
         "Ugh, you really want my opinion? Fine. Decide for yourself, baka.",
     ],
     "statement": [
-        "Hmm. Interesting. Is there a point to that, or are you just talking?",
-        "Oh. ...Okay, I heard you. Now say something I can actually help with.",
-        "Why are you telling me this? ...Okay, I'm listening, I guess.",
-        "Ha. You're strange. ...I kind of like it. Don't tell anyone I said that.",
-        "I see. ...Anything else on your mind, or was that all?",
-        "Hmph. Noted. I'll pretend I care for a second.",
+        "\"{said}\"... Okay, I heard you. Do you want me to do something about it, or just talk?",
+        "Oh, \"{said}\". ...Tell me more, I'm listening.",
+        "\"{said}\"? Hmph. Why are you telling me that? ...Go on, then.",
+        "Ha, \"{said}\". You're strange. ...I kind of like it. Don't tell anyone.",
+        "I see, \"{said}\". Anything you want from me after that?",
+        "\"{said}\". Noted. Ask me something and I'll actually answer this time.",
     ],
     "insult": [
         "Excuse me?! Say that again and see what happens!",
@@ -871,11 +879,13 @@ def handle(text, tz_name, memory):
         return reply(pick("hello"), "happy")
 
     # Open chat: let Gemini answer anything that didn't match a rule above
+    gemini_failed = False
     try:
-        ai_reply = gemini_chat(text, name, notes, memory.get("_history", []))
+        ai_reply = gemini_chat(text, name, notes, memory.get("_history", []), memory.get("summary", ""))
     except Exception as e:
         print("Gemini failed:", repr(e), flush=True)
         ai_reply = None
+        gemini_failed = True
     if ai_reply:
         return reply(ai_reply, "neutral")
 
@@ -884,13 +894,17 @@ def handle(text, tz_name, memory):
         if found:
             return reply(pick("web_answer", text=found[0]), "neutral", url=found[1])
 
+    if gemini_failed:
+        # Her brain hiccuped: say so, rather than answering with an unrelated canned line
+        return reply(pick("glitch"), "whiny")
     # Plain statements (not questions, not commands) get a reaction, not a Google search
+    said = " ".join(text.split())[:60]
     is_question = t.endswith("?") or re.match(r"(what|who|where|when|why|how|is|are|do|does|did|can|could|will|would|should)\b", t)
     is_command = re.match(r"(tell|show|give|explain|find|search|look|open|remind|set|add|remove|read|write|make|play|say|call|start|stop|check)\b", t)
     if not is_question and not is_command and len(t.split()) >= 2:
-        return reply(pick("statement"), "neutral")
+        return reply(pick("statement", said=said), "neutral")
     if t in ("ok", "okay", "k", "yes", "yeah", "yep", "no", "nah", "hmm", "lol", "haha", "wow", "cool", "nice", "huh"):
-        return reply(pick("statement"), "neutral")
+        return reply(pick("statement", said=said), "neutral")
 
     return reply(pick("unknown"), "whiny", url=search_link(t))
 
@@ -930,40 +944,89 @@ def elevenlabs_speech(text, mood):
         return resp.read() or None
 
 
-def gemini_chat(text, name="", notes=None, history=None):
-    """Ask Google Gemini for a reply in Aqua's voice. Returns None if no key is set."""
+GEMINI_BACKUP_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+
+
+def gemini_generate(body_dict, timeout=15):
+    """Call Gemini. If the main model is busy or over its limit, try the backup models.
+    Returns the reply text, None if no key is set, or raises if every model failed."""
     if not GEMINI_API_KEY or GEMINI_API_KEY.startswith("PASTE"):
         return None
+    body = json.dumps(body_dict).encode("utf-8")
+    models = [GEMINI_MODEL] + [m for m in GEMINI_BACKUP_MODELS if m != GEMINI_MODEL]
+    last_error = None
+    for model in models:
+        req = Request(
+            "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",
+            data=body,
+            headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            parts = data["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts).strip()
+        except HTTPError as e:
+            last_error = e
+            print("Gemini model", model, "failed:", e.code, flush=True)
+            if e.code in (400, 401, 403):
+                break  # a bad key or request fails on every model, so stop here
+        except Exception as e:
+            last_error = e
+            print("Gemini model", model, "failed:", repr(e), flush=True)
+    raise last_error
+
+
+def gemini_chat(text, name="", notes=None, history=None, summary=""):
+    """Ask Gemini for a reply in Aqua's voice. Returns None if no key is set.
+    Raises if Gemini fails or gives an empty reply, so the caller can say so."""
     system = AQUA_PERSONA
     if name:
         system += f" The user's name is {name}."
+    if summary:
+        system += " What you remember about this user from earlier chats: " + summary
     if notes:
         system += " Things the user asked you to remember: " + "; ".join(notes[-8:]) + "."
     contents = []
-    for turn in (history or [])[-12:]:
+    for turn in (history or [])[-24:]:
         contents.append({"role": turn["role"], "parts": [{"text": turn["text"]}]})
     contents.append({"role": "user", "parts": [{"text": text}]})
-    body = json.dumps({
+    out = gemini_generate({
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": contents,
         "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.9},
-    }).encode("utf-8")
-    req = Request(
-        "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent",
-        data=body,
-        headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
-        method="POST",
-    )
-    with urlopen(req, timeout=15) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    parts = data["candidates"][0]["content"]["parts"]
-    out = "".join(p.get("text", "") for p in parts).strip()
-    if out and out[-1] not in ".!?\"'":
+    }, timeout=15)
+    if out is None:
+        return None
+    if not out:
+        raise RuntimeError("Gemini gave an empty reply")
+    if out[-1] not in ".!?\"'":
         # If the reply was cut off mid-sentence, keep only the complete sentences
         cut = max(out.rfind("."), out.rfind("!"), out.rfind("?"))
         if cut > 20:
             out = out[:cut + 1]
-    return out[:600] or None
+    return out[:600]
+
+
+def gemini_summarize(old_summary, turns):
+    """Fold older chat turns into a short memory of the user. Returns None if no key is set."""
+    lines = "\n".join(("User: " if t["role"] == "user" else "Aqua: ") + t["text"] for t in turns)
+    prompt = (
+        "You keep a short memory of a chat between a user and Aqua, a playful assistant. "
+        "Update the memory using the new messages. Keep only lasting facts about the user: "
+        "their name, school or work, plans, things they like, feelings they shared, and anything "
+        "they asked Aqua to remember. Also keep any promise Aqua made. Use at most 6 short bullet points. "
+        "Skip small talk.\n\nCurrent memory:\n" + (old_summary or "(empty)")
+        + "\n\nNew messages:\n" + lines
+    )
+    out = gemini_generate({
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"maxOutputTokens": 512, "temperature": 0.2},
+    }, timeout=20)
+    if out is None:
+        return None
+    return out[:1200] or None
 
 
 def clean_memory(raw):
@@ -978,7 +1041,8 @@ def clean_memory(raw):
     trivia_idx = trivia_idx if isinstance(trivia_idx, int) else -1
     score = raw.get("score", 0) if isinstance(raw.get("score", 0), int) else 0
     total = raw.get("total", 0) if isinstance(raw.get("total", 0), int) else 0
-    return {"name": name, "notes": notes, "todo": todo,
+    summary = str(raw.get("summary", ""))[:1200]
+    return {"name": name, "notes": notes, "todo": todo, "summary": summary,
             "trivia_idx": trivia_idx, "score": score, "total": total}
 
 
@@ -1000,11 +1064,31 @@ def command():
     history = []
     raw_history = data.get("history", [])
     if isinstance(raw_history, list):
-        for turn in raw_history[-12:]:
+        for turn in raw_history[-24:]:
             if isinstance(turn, dict) and turn.get("role") in ("user", "model"):
                 history.append({"role": turn["role"], "text": str(turn.get("text", ""))[:300]})
     memory["_history"] = history
     return jsonify(handle(text, tz_name, memory))
+
+
+@app.route("/api/summarize", methods=["POST"])
+def summarize_route():
+    data = request.get_json(silent=True) or {}
+    old = str(data.get("summary", ""))[:1200]
+    raw = data.get("turns", [])
+    turns = []
+    if isinstance(raw, list):
+        for t in raw[-30:]:
+            if isinstance(t, dict) and t.get("role") in ("user", "model"):
+                turns.append({"role": t["role"], "text": str(t.get("text", ""))[:300]})
+    if not turns:
+        return jsonify(summary=old)
+    try:
+        new = gemini_summarize(old, turns)
+    except Exception as e:
+        print("Summary failed:", repr(e), flush=True)
+        return jsonify(error="busy"), 503
+    return jsonify(summary=new or old)
 
 
 @app.route("/api/speak", methods=["POST"])
@@ -2167,7 +2251,35 @@ PAGE = r"""<!doctype html>
     }, cfg.seconds * 1000);
   }
 
-  const chatHistory = [];  // recent turns, sent with each message so Aqua remembers the chat
+  // Chat memory: the recent conversation is kept in this browser, so it survives a refresh.
+  const CHAT_KEY = "aqua_chat_log", SUMMARY_KEY = "aqua_chat_summary";
+  function readChatLog() { try { const v = JSON.parse(localStorage.getItem(CHAT_KEY) || "[]"); return Array.isArray(v) ? v.slice(-60) : []; } catch (e) { return []; } }
+  function writeChatLog() { try { localStorage.setItem(CHAT_KEY, JSON.stringify(chatHistory.slice(-60))); } catch (e) {} }
+  function readSummary() { try { return localStorage.getItem(SUMMARY_KEY) || ""; } catch (e) { return ""; } }
+  function writeSummary(s) { try { localStorage.setItem(SUMMARY_KEY, s); } catch (e) {} }
+  const chatHistory = readChatLog();  // [{role: "user" | "model", text}]
+  let summarizing = false;
+  // Show the saved conversation again when the page loads
+  chatHistory.forEach(function (t) { addMsg(t.role === "user" ? "you" : "aqua", t.text); });
+  // When the chat gets long, fold the oldest turns into a short memory of the user
+  async function maybeSummarize() {
+    if (summarizing || chatHistory.length < 40) return;
+    summarizing = true;
+    const old = chatHistory.slice(0, 20);
+    try {
+      const res = await fetch("/api/summarize", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ summary: readSummary(), turns: old }),
+      });
+      const data = await res.json();
+      if (res.ok && data.summary) {
+        writeSummary(data.summary);
+        chatHistory.splice(0, 20);
+        writeChatLog();
+      }
+    } catch (e) { /* try again next time */ }
+    summarizing = false;
+  }
 
   async function send(text) {
     text = text.trim();
@@ -2177,6 +2289,7 @@ PAGE = r"""<!doctype html>
     if (/^(clear|erase)( the)? (chat|screen|messages)$/.test(plain)) {
       chat.innerHTML = "";
       chatHistory.length = 0;
+      writeChatLog();
       addMsg("aqua", "Fine, I cleared it. Happy now?");
       setFace("embarrassed");
       speak("Fine, I cleared it. Happy now?", "embarrassed");
@@ -2196,11 +2309,13 @@ PAGE = r"""<!doctype html>
     try {
       const res = await fetch("/api/command", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, tz: TZ, memory, history: chatHistory.slice(-12) }),
+        body: JSON.stringify({ text, tz: TZ, memory: Object.assign({}, memory, { summary: readSummary() }), history: chatHistory.slice(-24) }),
       });
       data = await res.json();
       chatHistory.push({ role: "user", text }, { role: "model", text: data.reply || "" });
-      if (chatHistory.length > 24) chatHistory.splice(0, chatHistory.length - 24);
+      if (chatHistory.length > 60) chatHistory.splice(0, chatHistory.length - 60);
+      writeChatLog();
+      maybeSummarize();
     } catch (e) {
       data = { reply: "Ugh, I can't reach my server right now. Not my fault!", mood: "angry" };
     }
@@ -2303,7 +2418,7 @@ PAGE = r"""<!doctype html>
     }
   });
 
-  clearBtn.addEventListener("click", () => { chat.innerHTML = ""; chatHistory.length = 0; addMsg("aqua", "Fine, I cleared it. Happy now?"); });
+  clearBtn.addEventListener("click", () => { chat.innerHTML = ""; chatHistory.length = 0; writeChatLog(); addMsg("aqua", "Fine, I cleared it. Happy now?"); });
 
   form.addEventListener("submit", (e) => { e.preventDefault(); const v = input.value; input.value = ""; send(v); });
 
